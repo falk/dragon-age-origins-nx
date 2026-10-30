@@ -17,6 +17,11 @@
 //   memalign backing -> virtmemFindCodeMemory -> svcMapProcessCodeMemory -> RW permission ->
 //   svcMapProcessMemory into each view. The heap pointer of the backing is unusable afterwards.
 //
+// Ryubing doesn't deliver data aborts to the process (it stops the emulator), so by default
+// all three views of a physical chunk are mapped when the chunk is backed (eager). That costs
+// page tables, not memory: on hardware the resource limit didn't move with 1.5 GB of views.
+// SetLazyViews(true) restores the mapping-on-first-touch path above (passes on hardware).
+//
 // Chunks: 64 KB virtual, 4 MB physical. A run of absent virtual chunks in one request shares
 // one backing and one mapping (fewer syscalls, same granularity). Each physical chunk has its
 // own backing, mapped (per view, on first touch) at A+p, C+p and E+p-0x1000 (chunk 0's E
@@ -60,6 +65,7 @@ namespace dao::kernel::sw
             std::unique_ptr<std::atomic<uint8_t>[]> viewMask;  // physical chunk -> views mapped (bit 0 A, 1 C, 2 E)
             size_t physSegment[kPhysicalChunks] = {};
             Stats stats{};
+            bool lazyViews = false;
         };
 
         State s;
@@ -115,7 +121,7 @@ namespace dao::kernel::sw
             return true;
         }
 
-        // Backing only; the views are mapped on first touch (MapPhysicalView).
+        // Backing only (CommitPhysical maps the views, or FaultIn on first touch when lazy).
         bool CommitPhysicalChunk(size_t chunk)
         {
             s.segments.emplace_back();
@@ -131,6 +137,21 @@ namespace dao::kernel::sw
             s.stats.segments++;
             Present(kVirtualChunks + chunk).store(1, std::memory_order_release);
             s.stats.physicalChunks++;
+            return true;
+        }
+
+        bool MapPhysicalView(size_t chunk, unsigned view);
+
+        // Backing and, unless the views are lazy, all three views.
+        bool CommitPhysical(size_t chunk)
+        {
+            if (!CommitPhysicalChunk(chunk))
+                return false;
+            if (s.lazyViews)
+                return true;
+            for (unsigned view = 0; view < 3; view++)
+                if (!MapPhysicalView(chunk, view))
+                    return false;
             return true;
         }
 
@@ -233,7 +254,7 @@ namespace dao::kernel::sw
             }
             if (physical)
             {
-                ok = CommitPhysicalChunk(i);
+                ok = CommitPhysical(i);
                 i++;
                 continue;
             }
@@ -249,6 +270,12 @@ namespace dao::kernel::sw
     }
 
     uint8_t* Base() { return s.base; }
+
+    void SetLazyViews(bool lazy)
+    {
+        std::lock_guard lock(s.mutex);
+        s.lazyViews = lazy;
+    }
 
     bool InWindow(uint64_t host)
     {

@@ -23,6 +23,11 @@ namespace dao::kernel::sw
     // physical memory (any of the three views). False when out of memory.
     bool Commit(uint32_t guest, uint32_t size);
 
+    // Physical views: false (default) maps A, C and E when a chunk is backed; true maps each
+    // view on its first touch through the exception handler (hardware only: Ryubing doesn't
+    // deliver data aborts). Set before Init's first physical commit.
+    void SetLazyViews(bool lazy);
+
     // Exception handler side (memory_switch_exc.cpp): a data abort at a window address. Backs the
     // physical chunk if needed and maps it into the view that was touched. True = retry the access.
     bool InWindow(uint64_t host);

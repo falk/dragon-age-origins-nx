@@ -45,33 +45,56 @@ namespace dao::kernel::sw::nx
 {
     namespace
     {
+        Handle s_received = INVALID_HANDLE;
+
+        // Server side: takes the one request and keeps the handle it carries.
+        void ReceiveHandle(void* arg)
+        {
+            Handle server = Handle(reinterpret_cast<uintptr_t>(arg));
+            void* tls = armGetTls();
+            hipcMakeRequestInline(tls);   // empty receive buffer
+            s32 index = 0;
+            if (R_SUCCEEDED(svcReplyAndReceive(&index, &server, 1, INVALID_HANDLE, UINT64_MAX)))
+            {
+                const HipcParsedRequest request = hipcParseRequest(tls);
+                if (request.meta.num_copy_handles == 1)
+                    s_received = request.data.copy_handles[0];
+            }
+            svcCloseHandle(server);
+        }
+
         // Under hbloader the environment carries the process handle. Started without it
-        // (Ryubing running a bare NRO) it is 0, and Ryubing refuses the current-process pseudo
-        // handle for the memory svcs; its handle table does hold the process, at 0x8000 in the
-        // runs we saw, so scan for a handle svcQueryProcessMemory accepts. Never
-        // reached on hardware under hbloader.
+        // (Ryubing running a bare NRO) it is 0, and the memory svcs refuse the pseudo
+        // handle. A real one comes from sending the pseudo handle to ourselves: the kernel
+        // turns a copied CUR_PROCESS_HANDLE into a handle of the process on the receiving
+        // side (the way hbloader gets its own).
         Handle FindProcessHandle()
         {
             Handle h = envGetOwnProcessHandle();
             if (h != INVALID_HANDLE)
                 return h;
-            // svcQueryProcessMemory resolves a process handle only (svcGetProcessId also
-            // accepts the main thread's, 0x8000).
-            for (Handle c = 1; c < 0x40000; c++)
+            Handle server, client;
+            if (R_FAILED(svcCreateSession(&server, &client, false, 0)))
+                return CUR_PROCESS_HANDLE;
+            Thread thread;
+            if (R_FAILED(threadCreate(&thread, ReceiveHandle, reinterpret_cast<void*>(uintptr_t(server)), nullptr,
+                    0x4000, 0x2B, -2)))
             {
-                MemoryInfo mi;
-                u32 pi;
-                if (R_SUCCEEDED(svcQueryProcessMemory(&mi, &pi, c, reinterpret_cast<u64>(&mi))))
-                {
-                    char text[40] = "dao-guest-memory: process handle 0x";
-                    char* o = text + strlen(text);
-                    for (int i = 28; i >= 0; i -= 4)
-                        *o++ = "0123456789ABCDEF"[(c >> i) & 15];
-                    svcOutputDebugString(text, size_t(o - text));
-                    return c;
-                }
+                svcCloseHandle(server);
+                svcCloseHandle(client);
+                return CUR_PROCESS_HANDLE;
             }
-            return CUR_PROCESS_HANDLE;
+            threadStart(&thread);
+            hipcMakeRequestInline(armGetTls(), .num_copy_handles = 1).copy_handles[0] = CUR_PROCESS_HANDLE;
+            svcSendSyncRequest(client);   // fails once the server closes without a reply
+            svcCloseHandle(client);
+            threadWaitForExit(&thread);
+            threadClose(&thread);
+            if (s_received == INVALID_HANDLE)
+                return CUR_PROCESS_HANDLE;
+            const char text[] = "dao-guest-memory: process handle from a session to ourselves";
+            svcOutputDebugString(text, sizeof(text) - 1);
+            return s_received;
         }
 
         Handle Proc()
@@ -106,6 +129,7 @@ namespace dao::kernel::sw::nx
 
     bool AllocBacking(CodeBacking& out, size_t length, bool align2M, uint32_t& lastResult)
     {
+        const Handle proc = Proc();   // first call may start a thread: not under virtmemLock
         const size_t align = align2M ? 0x200000 : 0x1000;
         void* heap = memalign(align, length);
         if (!heap)
@@ -117,7 +141,7 @@ namespace dao::kernel::sw::nx
 
         virtmemLock();
         void* alias = virtmemFindCodeMemory(length, align);
-        Result rc = alias ? svcMapProcessCodeMemory(Proc(), reinterpret_cast<u64>(alias),
+        Result rc = alias ? svcMapProcessCodeMemory(proc, reinterpret_cast<u64>(alias),
                                 reinterpret_cast<u64>(heap), length) : 0;
         virtmemUnlock();
         if (!alias)

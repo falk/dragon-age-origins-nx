@@ -24,6 +24,7 @@ using namespace dao::kernel;
 namespace
 {
     int g_pass, g_fail;
+    bool g_lazy;   // physical views mapped on first touch (hardware only)
     FILE* g_log; // sdmc:/switch/dao-memtest.log, kept if the run crashes
 
     void Line(const char* format, ...)
@@ -278,7 +279,7 @@ namespace
                 std::memcpy(e0, x, sizeof(x));
                 ready++;
                 while (!go.load())
-                    ;
+                    std::this_thread::yield();   // Horizon doesn't preempt equal priorities
                 for (unsigned k = 0; k < 3 * kChunks / kThreads; k++)
                 {
                     // chunk c, view u: every (chunk, view) pair belongs to one thread
@@ -305,7 +306,7 @@ namespace
                     bad++;
             });
         while (ready.load() < kThreads)
-            ;
+            std::this_thread::yield();   // Horizon doesn't preempt equal priorities
         go = true;
         for (auto& th : threads)
             th.join();
@@ -348,10 +349,13 @@ namespace
         Line("memtest: full-physical: mapped delta %llu MB, backing delta %llu MB, resource-limit delta %lld MB",
             (unsigned long long)(mappedDelta >> 20), (unsigned long long)((s1.backingBytes - s0.backingBytes) >> 20),
             (long long)((int64_t(l1.cur) - int64_t(l0.cur)) >> 20));
-        // Chunks backed earlier (the storm) stay backed, so the delta is below 512 MB; touching
-        // through A alone must map each new chunk once: mapped delta == backing delta.
-        Check("A-only touch maps one view per chunk, all 512 MB backed",
-            mappedDelta == s1.backingBytes - s0.backingBytes && s1.physicalBackingBytes == 0x20000000);
+        // Chunks backed earlier (the storm) stay backed, so the delta is below 512 MB. Lazy:
+        // touching through A alone maps each new chunk once (mapped delta == backing delta).
+        // Eager: three views per new chunk.
+        const uint64_t backingDelta = s1.backingBytes - s0.backingBytes;
+        Check(g_lazy ? "A-only touch maps one view per chunk, all 512 MB backed"
+                     : "every new chunk mapped in all three views, all 512 MB backed",
+            mappedDelta == (g_lazy ? backingDelta : backingDelta * 3) && s1.physicalBackingBytes == 0x20000000);
         // Now a second view over part of it: only that part is mapped again.
         for (uint32_t p = 0; p < 0x2000000; p += 0x10000)
             good = good && Rd(0xC0000000u + p) == (p ^ 0x5A5A5A5A5A5A5A5Aull);
@@ -361,7 +365,8 @@ namespace
 
     bool RunOnce(int iteration, bool full)
     {
-        Line("memtest: ==== iteration %d: Init ====", iteration);
+        Line("memtest: ==== iteration %d (%s views): Init ====", iteration, g_lazy ? "lazy" : "eager");
+        sw::SetLazyViews(g_lazy);
         const Limit l0 = ReadLimit();
         const auto t0 = std::chrono::steady_clock::now();
         if (!g_memory.Init())
@@ -432,15 +437,24 @@ int main(int, char**)
         }
     }
     Report("start");
-    for (int i = 0; i < 3; i++)
-        if (!RunOnce(i, i == 0))
-            break;
-    for (int i = 0; i < 5; i++)
+    // Eager views everywhere; lazy ones also under hbloader (hardware: Ryubing has no
+    // process handle in the environment and doesn't deliver data aborts).
+    for (const bool lazy : { false, true })
     {
-        // Extra cycles of the storm alone: new Init each time, so the first touches fault again.
-        g_memory.Init();
-        TestFaultStorm(true);
-        g_memory.Shutdown();
+        if (lazy && envGetOwnProcessHandle() == INVALID_HANDLE)
+            break;
+        g_lazy = lazy;
+        for (int i = 0; i < 3; i++)
+            if (!RunOnce(i, i == 0))
+                break;
+        for (int i = 0; i < 5; i++)
+        {
+            // Extra cycles of the storm alone: new Init each time, so lazy first touches fault again.
+            sw::SetLazyViews(lazy);
+            g_memory.Init();
+            TestFaultStorm(true);
+            g_memory.Shutdown();
+        }
     }
     Line("memtest: SUMMARY pass=%d fail=%d %s", g_pass, g_fail, g_fail == 0 ? "ALL PASS" : "FAILED");
     Line("Clean exit");
