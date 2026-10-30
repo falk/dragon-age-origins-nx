@@ -18,6 +18,9 @@ namespace dao::kernel
         uint8_t* base = nullptr;
 
         bool Init();
+#ifdef __SWITCH__
+        void Shutdown();
+#endif
 
         template<typename T = void>
         T* Translate(uint32_t address) const noexcept

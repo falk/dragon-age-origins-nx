@@ -2,6 +2,9 @@
 #include "memory.h"
 #include "types.h"
 #include "gpu/xenia_host.h"
+#ifdef __SWITCH__
+#include "memory_switch.h"
+#endif
 
 namespace dao::kernel
 {
@@ -17,6 +20,23 @@ namespace dao::kernel
 
     bool GuestMemory::Init()
     {
+#ifdef __SWITCH__
+        // Horizon: reserve the window; memory is mapped as PageHeap commits it (memory_switch.cpp).
+        base = sw::Init();
+        if (!base)
+            return false;
+        // Kernel data, the image and the function table are committed here (zero-filled).
+        const DaoBuildInfo& build = g_build.info;
+        const uint64_t tableEnd = uint64_t(build.imageBase) + build.imageSize + uint64_t(build.codeSize) * 2;
+        if (!sw::Commit(0x80000000, kKernelHeapBase - 0x80000000)
+            || !sw::Commit(build.imageBase, uint32_t(tableEnd - build.imageBase)))
+        {
+            LOGE("Failed to commit the guest image and function table (result {:X})", sw::GetStats().lastResult);
+            sw::Shutdown();
+            base = nullptr;
+            return false;
+        }
+#else
         // Reserve 4 GB as a placeholder so the physical views can be mapped into it.
         const HANDLE process = GetCurrentProcess();
         void* placeholder = nullptr;
@@ -87,6 +107,8 @@ namespace dao::kernel
         DWORD oldProtect;
         VirtualProtect(base, 0x10000, PAGE_NOACCESS, &oldProtect);
 
+#endif
+
         s_heap4K.Init("v00000000", 0x00000000, 0x40000000, 0x1000, 0x00000000);
         s_heap4K.AllocFixed(0, 0x10000, false, X_PAGE_NOACCESS);
         s_heap64K.Init("v40000000", 0x40000000, 0x3F000000, 0x10000, 0x40000000);
@@ -126,6 +148,14 @@ namespace dao::kernel
         auto& page = m_pages[i];
         if (page.state == 2)
             return;
+#ifdef __SWITCH__
+        // Back and map the page's chunk (a no-op when it is already there).
+        if (!sw::Commit(m_view + uint32_t(i * m_pageSize), m_pageSize))
+        {
+            LOGE("Out of host memory committing guest {:X}", m_view + uint32_t(i * m_pageSize));
+            std::abort();
+        }
+#endif
         m_committedPages++;
         if (page.everCommitted)
         {
@@ -392,6 +422,13 @@ namespace dao::kernel
             if (blockSize < padding + size)
                 continue;
 
+#ifdef __SWITCH__
+            if (!sw::Commit(aligned, size))
+            {
+                LOGE("Out of host memory for the kernel heap");
+                return 0;
+            }
+#endif
             s_kernelFree.erase(it);
             const uint32_t used = padding + size;
             if (blockSize > used)
@@ -495,6 +532,27 @@ namespace dao::kernel
         physicalUsed = s_physical.BytesCommitted();
     }
 }
+
+#ifdef __SWITCH__
+namespace dao::kernel
+{
+    // Unmaps and frees everything and resets the allocators, so Init can run again.
+    void GuestMemory::Shutdown()
+    {
+        {
+            std::lock_guard lock(s_kernelMutex);
+            s_kernelFree.clear();
+            s_kernelFree.emplace(kKernelHeapBase, kKernelHeapEnd - kKernelHeapBase);
+            s_kernelUsed.clear();
+        }
+        s_heap4K.Init("", 0, 0, 0x1000, 0);
+        s_heap64K.Init("", 0, 0, 0x10000, 0);
+        s_physical.Init("", 0, 0, 0x1000, 0);
+        sw::Shutdown();
+        base = nullptr;
+    }
+}
+#endif
 
 extern "C" void* MmGetHostAddress(uint32_t ptr)
 {
