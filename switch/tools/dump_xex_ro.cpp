@@ -1,7 +1,7 @@
 // Decrypts an Xbox 360 default.xex via XenonUtils and dumps the flat image bytes
 // plus section/import metadata for switch/post_codegen.py (ro_constants pass).
 //
-// Usage: dump_xex_ro <default.xex> <out_image.bin> <out_image.json>
+// Usage: dump_xex_ro <default.xex> <out_image.bin> <out_image.json> [default.xexp]
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +13,7 @@
 
 #include "image.h"
 #include "xex.h"
+#include "xex_patcher.h"
 
 namespace {
 
@@ -64,8 +65,8 @@ std::string EscapeJson(const char* raw, size_t maxLen) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::fprintf(stderr, "usage: %s <default.xex> <out_image.bin> <out_image.json>\n", argv[0]);
+    if (argc != 4 && argc != 5) {
+        std::fprintf(stderr, "usage: %s <default.xex> <out_image.bin> <out_image.json> [default.xexp]\n", argv[0]);
         return 2;
     }
 
@@ -78,6 +79,22 @@ int main(int argc, char** argv) {
     if (raw.empty()) {
         std::fprintf(stderr, "dump_xex_ro: empty input %s\n", argv[1]);
         return 1;
+    }
+
+    if (argc == 5) {
+        std::ifstream pin(argv[4], std::ios::binary);
+        if (!pin) {
+            std::fprintf(stderr, "dump_xex_ro: cannot open patch %s\n", argv[4]);
+            return 1;
+        }
+        std::vector<uint8_t> patch((std::istreambuf_iterator<char>(pin)), std::istreambuf_iterator<char>());
+        std::vector<uint8_t> patched;
+        const auto res = XexPatcher::apply(raw.data(), raw.size(), patch.data(), patch.size(), patched, false);
+        if (res != XexPatcher::Result::Success || patched.empty()) {
+            std::fprintf(stderr, "dump_xex_ro: XexPatcher::apply failed (%d)\n", int(res));
+            return 1;
+        }
+        raw = std::move(patched);
     }
 
     Image image = Xex2LoadImage(raw.data(), raw.size());

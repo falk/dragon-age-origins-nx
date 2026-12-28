@@ -216,9 +216,9 @@ def eliminate_in_function(
     return "\n".join(lines)
 
 
-def process_directory(ppc_dir: pathlib.Path, repo_root: pathlib.Path) -> dict:
+def process_directory(ppc_dir: pathlib.Path, repo_root: pathlib.Path, prefix: str = "") -> dict:
     files = sorted(ppc_dir.glob("ppc_recomp.*.cpp"))
-    hooked = find_hooked_functions(repo_root)
+    hooked = find_hooked_functions(repo_root, prefix=prefix)
     parsed = []
     all_defined: Set[str] = set()
     for path in files:

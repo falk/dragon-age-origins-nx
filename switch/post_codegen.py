@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--ro-bin", type=pathlib.Path, default=None)
     ap.add_argument("--ro-json", type=pathlib.Path, default=None)
     ap.add_argument("--optout", type=pathlib.Path, default=None)
+    ap.add_argument("--prefix", type=str, default="")
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -53,7 +54,7 @@ def main():
     print(f"post_codegen: {len(files)} files in {ppc_dir}")
 
     # 1. direct_calls
-    c = direct_calls.process_directory(ppc_dir, repo_root)
+    c = direct_calls.process_directory(ppc_dir, repo_root, prefix=args.prefix)
     print(f"  [1] direct_calls     : {c['direct']:,} direct, {c['kept']:,} weak ({c['hooked']} hooked)")
 
     # 2. rlwinm_opts
@@ -75,7 +76,7 @@ def main():
         print("  [4] ro_constants     : skipped (no --ro-bin/--ro-json)")
 
     # 5. non_arg_locals
-    c = non_arg_locals.process_directory(ppc_dir, repo_root)
+    c = non_arg_locals.process_directory(ppc_dir, repo_root, prefix=args.prefix)
     print(f"  [5] non_arg_locals   : {c['funcs_rewritten']:,} funcs, {c['regs_localized']:,} regs, {c['refs_rewritten']:,} refs, {c['handovers']:,} handovers, {c['readbacks']:,} readbacks")
 
     # 6. leaf_loop_locals
@@ -87,11 +88,11 @@ def main():
     print(f"  [7] fp_single_opts   : copy_pairs={c['copy_pairs']:,}, bin={c['sf_bin']:,}, fma={c['sf_fma']:,}, sqrt={c['sf_sqrt']:,}, fres={c['sf_fres']:,}, frsp={c['sf_frsp']:,}, pure_locals={c['pure_single_regs']:,} (ld={c['sf_loads']:,}, st={c['sf_stores']:,})")
 
     # 8. dead_ctx_defs
-    c = dead_ctx_defs.process_directory(ppc_dir, repo_root)
+    c = dead_ctx_defs.process_directory(ppc_dir, repo_root, prefix=args.prefix)
     print(f"  [8] dead_ctx_defs    : dead_lr={c['dead_lr']:,}, dead_ctx={c['dead_ctx']:,} (lr_readers={c['lr_readers']:,}/{c['total_funcs']:,})")
 
     # 9. inline_memcalls
-    c = inline_memcalls.process_files(files)
+    c = inline_memcalls.process_files(files, prefix=args.prefix)
     print(f"  [9] inline_memcalls  : memcpy={c['memcpy']:,}, memset={c['memset']:,}")
 
     # 10. loop_barriers_opt

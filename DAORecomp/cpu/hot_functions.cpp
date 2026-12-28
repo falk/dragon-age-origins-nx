@@ -1,6 +1,7 @@
 // Hand-written versions of hot game functions (Switch profile, update thread): NEON or plain C++.
 // Float results: each fmuls/fmadds/fadds is one float operation with one rounding, as on the console
 // (the generated code rounds fmadds twice, through double). Denormals follow the host's flush mode.
+#if !DAO_TU6_ONLY
 #include "stdafx.h"
 #include "kernel/function.h"
 #include "kernel/memory.h"
@@ -266,4 +267,5 @@ static void NodeBoundsHook(PPCContext& ctx, uint8_t* base, PPCFunc*)
     ctx.r1.u32 = frame + 224;
 }
 GAME_HOOK_ONE(sub_8305F5F8, NodeBoundsHook)
+#endif
 #endif

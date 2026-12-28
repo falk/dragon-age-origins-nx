@@ -16,7 +16,9 @@ struct DaoBuildInfo
     const PPCFuncMapping* mappings;   // Ends with guest 0.
 };
 
+#if !DAO_TU6_ONLY
 extern const DaoBuildInfo DaoBuildDisc;
+#endif
 #if DAO_HAS_TU6
 extern const DaoBuildInfo DaoBuildTu6;
 #endif

@@ -5,11 +5,13 @@
 #   mkdir -p assets && cp /path/to/default.xex assets/default.xex
 #   bash docker/build.sh
 #
-# Or pass default.xex (or an Xbox 360 .iso) directly:
-#   bash docker/build.sh /path/to/default.xex
-#   bash docker/build.sh /path/to/DragonAgeOrigins.iso
+# Or pass Disc 1 (default.xex or .iso) and optional Disc 2 (.iso, STFS folder/file, or default.xexp):
+#   bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso
+#   bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso /path/to/DragonAgeOrigins_Disc2.iso
 #
 # Optional environment variables:
+#   DISC2        Path to Ultimate Edition Disc 2 (.iso, STFS folder/file, or default.xexp)
+#   SHADERS_ERF  Path to packages/core/data/shaders.erf (auto-detected if beside default.xex or in assets/)
 #   JOBS         Parallel compile jobs (default: 4)
 #   LTO          ON or OFF (default: ON)
 #   LTO_JOBS     Parallel LTO link jobs (default: min(JOBS, 8))
@@ -29,6 +31,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 INPUT="${1:-assets/default.xex}"
+DISC2_INPUT="${2:-${DISC2:-${TITLE_UPDATE:-}}}"
+if [[ -z "$DISC2_INPUT" ]]; then
+    for cand in "$ROOT/assets/disc2.iso" "$ROOT/assets/default.xexp" "$ROOT/assets/disc2"; do
+        if [[ -e "$cand" ]]; then
+            DISC2_INPUT="$cand"
+            break
+        fi
+    done
+fi
 if [[ ! -f "$INPUT" || ! -s "$INPUT" ]]; then
     echo "Missing $INPUT. Copy default.xex from your extracted Xbox 360 disc into $ROOT/assets/default.xex (or pass a path to default.xex / .iso) and rerun docker/build.sh." >&2
     exit 1
@@ -115,6 +126,16 @@ if [[ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]]; then
     echo "Warning: default.xex SHA-1 is $ACTUAL_SHA1 (expected $EXPECTED_SHA1 for EN/IT/ES Disc 1, media ID 186A1115)." >&2
 fi
 
+XEXP_PATH=""
+if [[ -n "$DISC2_INPUT" ]]; then
+    DISC2_REAL="$(realpath "$DISC2_INPUT")"
+    echo "==> Extracting Disc 2 / Title Update content from $DISC2_REAL"
+    python3 -I "$ROOT/switch/tools/extract_disc2.py" "$DISC2_REAL" "$OUT_DIR"
+    if [[ -s "$OUT_DIR/title_update/default.xexp" ]]; then
+        XEXP_PATH="$OUT_DIR/title_update/default.xexp"
+    fi
+fi
+
 echo "==> Building Docker image $IMAGE_TAG"
 IIDFILE="$WORK_DIR/builder.id"
 docker build --platform linux/amd64 --build-arg JOBS="$JOBS" --iidfile "$IIDFILE" \
@@ -126,6 +147,9 @@ DOCKER_MOUNTS=(
     -v "$WORK_DIR:/work"
     -v "$XEX_PATH:/input/default.xex:ro"
 )
+if [[ -n "$XEXP_PATH" ]]; then
+    DOCKER_MOUNTS+=(-v "$XEXP_PATH:/input/default.xexp:ro")
+fi
 if [[ -n "$SHADERS_PATH" ]]; then
     SHADERS_REAL="$(realpath "$SHADERS_PATH")"
     [[ -s "$SHADERS_REAL" ]] || { echo "SHADERS_ERF not found or empty: $SHADERS_PATH" >&2; exit 1; }

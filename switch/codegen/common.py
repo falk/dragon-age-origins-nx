@@ -36,8 +36,16 @@ def write_if_changed(path: pathlib.Path, text: str) -> bool:
     return True
 
 
-def find_hooked_functions(repo_root: pathlib.Path) -> Set[str]:
-    """Return all guest sub_XXXXXXXX names hooked or implemented in runtime C/C++ sources."""
+def find_hooked_functions(repo_root: pathlib.Path, prefix: str = "") -> Set[str]:
+    """Return all guest sub_XXXXXXXX names hooked or implemented in runtime C/C++ sources.
+
+    When prefix is non-empty (e.g. 'tu6'), matches '<prefix>_sub_XXXXXXXX' hooks and
+    returns their unprefixed 'sub_XXXXXXXX' names (post_codegen runs before prefix_symbols.py).
+    """
+    if prefix:
+        sub_re = re.compile(rf"\b(?:__imp__)?{re.escape(prefix)}_(sub_[0-9A-F]{{8}})\b")
+    else:
+        sub_re = re.compile(r"(?<![A-Za-z0-9_])(?:__imp__)?(sub_[0-9A-F]{8})\b")
     hooked: Set[str] = set()
     for folder in ("DAORecomp", "DAORecompLib", "switch"):
         base = repo_root / folder
@@ -52,7 +60,7 @@ def find_hooked_functions(repo_root: pathlib.Path) -> Set[str]:
             raw = path.read_text(encoding="utf-8", errors="replace")
             code = C_COMMENT_RE.sub("", raw)
             for m in HOOK_MACRO_RE.finditer(code):
-                for name in SUB_NAME_RE.findall(m.group(1)):
+                for name in sub_re.findall(m.group(1)):
                     hooked.add(name)
     return hooked
 

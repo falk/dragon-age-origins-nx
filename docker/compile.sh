@@ -60,24 +60,52 @@ else
 fi
 
 # Extract decrypted .rdata/BINKCONS image for ro_constants pass and run Switch codegen.
-XEX_HASH=$(sha256sum /input/default.xex /work/src/config/DAO.toml /work/src/config/DAO_switch_tables.toml \
-    /work/src/scripts/patch_recompiler.py /work/src/switch/recomp-switch.sh \
-    /work/src/switch/loop_barriers.py /work/src/switch/post_codegen.py \
-    /work/src/switch/codegen/*.py | sha256sum | awk '{print $1}')
-
-if [[ "$SKIP_RECOMP" != "1" ]] && [[ ! -f /work/src/ppc_switch/.recomp_hash || "$(cat /work/src/ppc_switch/.recomp_hash)" != "$XEX_HASH" ]]; then
-    echo "==> Dumping decrypted XEX read-only sections for ro_constants"
-    /work/host-build/dump_xex_ro /input/default.xex /work/xex/image.bin /work/xex/image.json
-
-    echo "==> Recompiling default.xex -> ppc_switch/ (+ 10 post-codegen passes)"
-    rm -rf /work/src/ppc_switch
-    XENONRECOMP=/work/host-build/XenonRecomp/XenonRecomp \
-    DAO_RO_BIN=/work/xex/image.bin \
-    DAO_RO_JSON=/work/xex/image.json \
-        bash /work/src/switch/recomp-switch.sh /input/default.xex
-    printf '%s\n' "$XEX_HASH" > /work/src/ppc_switch/.recomp_hash
+TU6_MODE="0"
+PPC_DIR="/work/src/ppc_switch"
+CMAKE_TU6_ARGS=(-DDAO_SWITCH_TU6_ONLY=OFF)
+XEX_IMG_DIR="/work/xex"
+HASH_INPUTS=(
+    /input/default.xex
+    /work/src/scripts/patch_recompiler.py
+    /work/src/switch/recomp-switch.sh
+    /work/src/switch/loop_barriers.py
+    /work/src/switch/post_codegen.py
+    /work/src/switch/codegen/*.py
+)
+if [[ -s /input/default.xexp ]]; then
+    TU6_MODE="1"
+    PPC_DIR="/work/src/ppc_switch_tu6"
+    CMAKE_TU6_ARGS=(-DDAO_SWITCH_TU6_ONLY=ON)
+    XEX_IMG_DIR="/work/xex-tu6"
+    HASH_INPUTS+=(/input/default.xexp /work/src/config/DAO_tu6.toml /work/src/config/DAO_tu6_switch_tables.toml /work/src/scripts/prefix_symbols.py)
 else
-    echo "==> Reusing cached ppc_switch/"
+    HASH_INPUTS+=(/work/src/config/DAO.toml /work/src/config/DAO_switch_tables.toml)
+fi
+mkdir -p "$XEX_IMG_DIR"
+XEX_HASH=$(sha256sum "${HASH_INPUTS[@]}" | sha256sum | awk '{print $1}')
+
+if [[ "$SKIP_RECOMP" != "1" ]] && [[ ! -f "$PPC_DIR/.recomp_hash" || "$(cat "$PPC_DIR/.recomp_hash")" != "$XEX_HASH" ]]; then
+    echo "==> Dumping decrypted XEX read-only sections for ro_constants (TU6=$TU6_MODE)"
+    if [[ "$TU6_MODE" == "1" ]]; then
+        /work/host-build/dump_xex_ro /input/default.xex "$XEX_IMG_DIR/image.bin" "$XEX_IMG_DIR/image.json" /input/default.xexp
+        echo "==> Recompiling default.xex + default.xexp -> ppc_switch_tu6/ (+ 10 post-codegen passes)"
+        rm -rf "$PPC_DIR"
+        XENONRECOMP=/work/host-build/XenonRecomp/XenonRecomp \
+        DAO_RO_BIN="$XEX_IMG_DIR/image.bin" \
+        DAO_RO_JSON="$XEX_IMG_DIR/image.json" \
+            bash /work/src/switch/recomp-switch.sh --tu6 /input/default.xexp /input/default.xex
+    else
+        /work/host-build/dump_xex_ro /input/default.xex "$XEX_IMG_DIR/image.bin" "$XEX_IMG_DIR/image.json"
+        echo "==> Recompiling default.xex -> ppc_switch/ (+ 10 post-codegen passes)"
+        rm -rf "$PPC_DIR"
+        XENONRECOMP=/work/host-build/XenonRecomp/XenonRecomp \
+        DAO_RO_BIN="$XEX_IMG_DIR/image.bin" \
+        DAO_RO_JSON="$XEX_IMG_DIR/image.json" \
+            bash /work/src/switch/recomp-switch.sh /input/default.xex
+    fi
+    printf '%s\n' "$XEX_HASH" > "$PPC_DIR/.recomp_hash"
+else
+    echo "==> Reusing cached $PPC_DIR"
 fi
 
 # Determine PGO mode.
@@ -104,14 +132,19 @@ if [[ -n "$NXLINK_HOST" ]]; then
     CMAKE_EXTRA_ARGS+=(-DDAO_NXLINK_HOST="$NXLINK_HOST")
 fi
 
-BUILD_DIR="/work/build-switch-${BUILD_TYPE,,}"
-echo "==> Configuring Switch build ($BUILD_TYPE, LTO=$LTO, LTO_JOBS=$LTO_JOBS, PGO=$PGO_MODE)"
+BUILD_SUFFIX="${BUILD_TYPE,,}"
+if [[ "$TU6_MODE" == "1" ]]; then
+    BUILD_SUFFIX="tu6-${BUILD_SUFFIX}"
+fi
+BUILD_DIR="/work/build-switch-${BUILD_SUFFIX}"
+echo "==> Configuring Switch build ($BUILD_TYPE, TU6=$TU6_MODE, LTO=$LTO, LTO_JOBS=$LTO_JOBS, PGO=$PGO_MODE)"
 cmake -S /work/src/switch -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DDAO_UAM_DIR=/opt/dao-deps/uam \
     -DDAO_SWITCH_LTO="$LTO" \
     -DDAO_SWITCH_LTO_JOBS="$LTO_JOBS" \
+    "${CMAKE_TU6_ARGS[@]}" \
     "${CMAKE_PGO_ARGS[@]}" \
     "${CMAKE_EXTRA_ARGS[@]}"
 

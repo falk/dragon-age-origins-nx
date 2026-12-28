@@ -6,6 +6,7 @@
 /ppc/
 /ppc_tu6/
 /ppc_switch/
+/ppc_switch_tu6/
 /analysis/
 /userdata/
 /dlc/
@@ -44,3 +45,4 @@ __pycache__/
 
 # Local test output and drafts
 /out/
+/switch/run-ryubing.sh

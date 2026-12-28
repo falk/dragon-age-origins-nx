@@ -25,8 +25,13 @@ namespace dao::kernel
 
     struct GameBuild
     {
+#if DAO_TU6_ONLY
+        GameVersion version = GameVersion::Tu6;
+        DaoBuildInfo info = DaoBuildTu6;
+#else
         GameVersion version = GameVersion::Disc;
         DaoBuildInfo info = DaoBuildDisc;
+#endif
     };
 
     // Set once by SelectBuild, before the guest starts.
@@ -71,7 +76,9 @@ namespace dao::kernel
     {                                    \
         hook(ctx, base, __imp__##name);  \
     }
-#if DAO_HAS_TU6
+#if DAO_TU6_ONLY
+#define GAME_HOOK(disc, tu6, hook) GAME_HOOK_ONE(tu6, hook)
+#elif DAO_HAS_TU6
 #define GAME_HOOK(disc, tu6, hook) GAME_HOOK_ONE(disc, hook) GAME_HOOK_ONE(tu6, hook)
 #else
 #define GAME_HOOK(disc, tu6, hook) GAME_HOOK_ONE(disc, hook)

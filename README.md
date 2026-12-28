@@ -10,6 +10,7 @@ Nintendo Switch port of the static Xbox 360 recompilation of *Dragon Age: Origin
 - Your own copy of *Dragon Age: Origins* for Xbox 360 (title ID `454108C0`, English/Italian/Spanish Disc 1, media ID `186A1115`, also Disc 1 of the *Ultimate Edition*):
   - Either the disc `.iso`, **or**
   - Extracted `default.xex` and `packages/core/data/shaders.erf`.
+- **Optional (Ultimate Edition Disc 2 / DLC / Title Update 6):** Pass Disc 2's `.iso`, a folder of STFS packages, or `default.xexp` to build with Title Update 6 (*Awakening*, *Leliana's Song*, *The Darkspawn Chronicles*, *The Golems of Amgarrak*, *Witch Hunt*, and all DLC).
 - Internet access and ~15 GB of free disk space for the first Docker image and build cache.
 
 ## Building with Docker
@@ -19,7 +20,11 @@ Nintendo Switch port of the static Xbox 360 recompilation of *Dragon Age: Origin
 ```bash
 git clone https://github.com/falk/dragon-age-origins-nx.git
 cd dragon-age-origins-nx
-bash docker/build.sh /path/to/DragonAgeOrigins.iso
+# Base game (Disc 1 only):
+bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso
+
+# Ultimate Edition (Disc 1 + Disc 2 DLC & Title Update 6):
+bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso /path/to/DragonAgeOrigins_Disc2.iso
 ```
 
 ### Option B: From extracted disc files
@@ -28,20 +33,23 @@ bash docker/build.sh /path/to/DragonAgeOrigins.iso
 git clone https://github.com/falk/dragon-age-origins-nx.git
 cd dragon-age-origins-nx
 mkdir -p assets
-cp /path/to/disc/default.xex assets/default.xex
-cp /path/to/disc/packages/core/data/shaders.erf assets/shaders.erf
+cp /path/to/disc1/default.xex assets/default.xex
+cp /path/to/disc1/packages/core/data/shaders.erf assets/shaders.erf
+# Optional — for Ultimate Edition Disc 2 / Awakening & expansions, also place one of:
+#   assets/disc2.iso   OR   assets/default.xexp   OR   assets/disc2/ (STFS packages)
 bash docker/build.sh
 ```
 
-*(You can also pass `/path/to/disc/default.xex` directly — the script automatically picks up `packages/core/data/shaders.erf` next to it.)*
+*(You can also pass `/path/to/disc1/default.xex` directly — the script automatically picks up `packages/core/data/shaders.erf` next to it, and accepts `DISC2=/path/to/disc2.iso`.)*
 
 The script builds the Switch toolchain image, then runs the entire recompilation, shader translation and link inside an offline container (`--network none`). Your game files are mounted read-only and never enter the Docker image.
 
 The finished Release build writes:
-- **`out/dragon-age-origins-nx.nro`** — Switch executable (symbols in `out/dragon-age-origins-nx.elf`)
+- **`out/dragon-age-origins-nx.nro`** — Switch executable (symbols in `out/dragon-age-origins-nx.elf`); built for Title Update 6 automatically when Disc 2 / `default.xexp` is provided
 - **`out/shaders/dao_shaders.lib`** — compiled game shader library (the 5 D3D9 built-in shaders are embedded in the NRO)
+- **`out/title_update/default.xexp`** & **`out/userdata/content/454108C0/00000002/`** — extracted Title Update 6 and DLC packages (when Disc 2 is provided)
 
-Re-running `bash docker/build.sh` reuses Docker layers, cached generated C++ (`out/docker/work/`), `ccache`, and `dao_shaders.lib`.
+Re-running `bash docker/build.sh` reuses Docker layers, cached generated C++ (`out/docker/work/`), `ccache`, `dao_shaders.lib`, and extracted DLC.
 
 ## Installing on Switch
 
@@ -55,6 +63,10 @@ sdmc:/switch/dao/
   game/
     default.xex
     ... (all remaining files from Disc 1)
+  title_update/              # if built with Disc 2 / Title Update 6
+    default.xexp
+  userdata/                  # if built with Disc 2 DLC
+    content/454108C0/00000002/...
 ```
 
 Launch **`dragon-age-origins-nx.nro`** through **hbmenu using title override** (hold **R** while launching any installed title so the app gets full RAM — applet mode does not have enough memory). No `env.txt` or sys-clk profile is required.

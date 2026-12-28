@@ -318,6 +318,7 @@ static void FenceWaitStepHook(PPCContext& ctx, uint8_t* base, PPCFunc* original)
 }
 GAME_HOOK(sub_82CC4338, tu6_sub_82D8E218, FenceWaitStepHook)
 
+#if !DAO_TU6_ONLY
 // The render thread's command loop (sub_8264EDC8, the disc's build): runs the queued commands
 // (sub_8264DFB8) until the quit flag; with none queued it polled the count with no pause, 51% of the
 // render thread's samples on the console. Same steps, and a spin, yield, short sleep when idle.
@@ -376,6 +377,7 @@ static void RenderCommandLoopHook(PPCContext& ctx, uint8_t* base, PPCFunc* origi
     ctx.r1.u32 = frame + 112;
 }
 GAME_HOOK_ONE(sub_8264EDC8, RenderCommandLoopHook)
+#endif
 
 // D3D's swap interrupt handler (runs when the GPU reaches a swap). Its argument
 // packs the front buffer address (high bits), the presentation interval (bits

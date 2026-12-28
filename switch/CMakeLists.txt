@@ -16,7 +16,18 @@ foreach(lang C CXX)
 endforeach()
 
 get_filename_component(DAO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
+option(DAO_SWITCH_TU6_ONLY "Build Switch executable for Title Update 6 (ppc_switch_tu6)" OFF)
 set(DAO_PPC_DIR ${DAO_ROOT}/ppc_switch CACHE PATH "XenonRecomp output directory (switch/recomp-switch.sh)")
+set(DAO_PPC_TU6_DIR ${DAO_ROOT}/ppc_switch_tu6 CACHE PATH "XenonRecomp Title Update 6 output directory")
+if(DAO_SWITCH_TU6_ONLY)
+    set(DAO_ACTIVE_PPC_DIR ${DAO_PPC_TU6_DIR})
+    set(DAO_ACTIVE_BUILD_INFO DaoBuildTu6)
+    set(DAO_ACTIVE_BUILD_MAPPINGS PPCFuncMappings_tu6)
+else()
+    set(DAO_ACTIVE_PPC_DIR ${DAO_PPC_DIR})
+    set(DAO_ACTIVE_BUILD_INFO DaoBuildDisc)
+    set(DAO_ACTIVE_BUILD_MAPPINGS PPCFuncMappings)
+endif()
 set(DAO_SIMDE_DIR ${DAO_ROOT}/tools/XenonRecomp/thirdparty/simde)
 set(DAO_LIB_DIR ${DAO_ROOT}/DAORecompLib)
 
@@ -60,29 +71,32 @@ if(DAO_CCACHE AND DAO_CCACHE_PROGRAM AND DAO_PGO STREQUAL "OFF")
 endif()
 
 file(GLOB DAO_PPC_SOURCES CONFIGURE_DEPENDS
-    ${DAO_PPC_DIR}/ppc_recomp.*.cpp
-    ${DAO_PPC_DIR}/ppc_func_mapping.cpp)
+    ${DAO_ACTIVE_PPC_DIR}/ppc_recomp.*.cpp
+    ${DAO_ACTIVE_PPC_DIR}/ppc_func_mapping.cpp)
 
 # Plain guest loads with loop-head barriers (switch/loop_barriers.py must have run on ppc_switch); OFF = asm loads.
 option(DAO_GUEST_PLAIN_LOADS "Plain guest loads with loop barriers" ON)
 if(DAO_GUEST_PLAIN_LOADS)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DAO_PPC_DIR}/ppc_recomp_shared.h)
-    file(STRINGS ${DAO_PPC_DIR}/ppc_recomp_shared.h DAO_LOOP_BARRIERS REGEX "^// loop_barriers.py" LIMIT_COUNT 1)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DAO_ACTIVE_PPC_DIR}/ppc_recomp_shared.h)
+    file(STRINGS ${DAO_ACTIVE_PPC_DIR}/ppc_recomp_shared.h DAO_LOOP_BARRIERS REGEX "^// loop_barriers.py" LIMIT_COUNT 1)
     if(NOT DAO_LOOP_BARRIERS)
-        message(FATAL_ERROR "${DAO_PPC_DIR} has no loop barriers: run switch/loop_barriers.py on it, "
+        message(FATAL_ERROR "${DAO_ACTIVE_PPC_DIR} has no loop barriers: run switch/loop_barriers.py on it, "
             "or configure with -DDAO_GUEST_PLAIN_LOADS=OFF")
     endif()
 endif()
 add_library(DAOGuest STATIC ${DAO_PPC_SOURCES} ${DAO_LIB_DIR}/build_info.cpp)
 set_target_properties(DAOGuest PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
 
-target_include_directories(DAOGuest PUBLIC ${DAO_PPC_DIR} ${DAO_SIMDE_DIR} ${DAO_LIB_DIR})
+target_include_directories(DAOGuest PUBLIC ${DAO_ACTIVE_PPC_DIR} ${DAO_SIMDE_DIR} ${DAO_LIB_DIR})
 target_compile_definitions(DAOGuest PRIVATE
-    DAO_BUILD_INFO=DaoBuildDisc
-    DAO_BUILD_MAPPINGS=PPCFuncMappings
+    DAO_BUILD_INFO=${DAO_ACTIVE_BUILD_INFO}
+    DAO_BUILD_MAPPINGS=${DAO_ACTIVE_BUILD_MAPPINGS}
     $<IF:$<BOOL:${DAO_GUEST_PLAIN_LOADS}>,DAO_GUEST_PLAIN_LOADS,DAO_GUEST_ASM_LOADS>
     DAO_GUEST_ASM_STORES # gcc_compat.h: guest stores as asm (GCC keeps ctx in registers)
     ${DAO_GUEST_EXTRA_DEFS})
+if(DAO_SWITCH_TU6_ONLY)
+    target_compile_definitions(DAOGuest PUBLIC DAO_HAS_TU6=1 DAO_TU6_ONLY=1)
+endif()
 
 # Desktop semantics (DAORecompLib/CMakeLists.txt): no strict aliasing, strict FP (no
 # contraction, no fast-math), mmio_hook.h forced into the generated code.
@@ -102,13 +116,14 @@ target_compile_options(DAOGuest PRIVATE
     "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/gcc_compat.h"
     "SHELL:-include ${DAO_LIB_DIR}/mmio_hook.h")
 
-target_precompile_headers(DAOGuest PRIVATE ${DAO_PPC_DIR}/ppc_recomp_shared.h)
+target_precompile_headers(DAOGuest PRIVATE ${DAO_ACTIVE_PPC_DIR}/ppc_recomp_shared.h)
 
-# --- Probe NRO ---------------------------------------------------------------------------
-# Links the guest library; every undefined runtime symbol (kernel imports, hooks) gets a
-# generated stub that logs and aborts. The probe checks the mapping table and the weak hook
-# mechanism, then exits.
+# PC address for nxlink stdio on hardware, overriding the netloader's: -DDAO_NXLINK_HOST=<PC-IP>
+set(DAO_NXLINK_HOST "" CACHE STRING "PC IP for nxlink stdio")
+
+# --- Probe & Memtest NROs (Disc 1 diagnostic targets) ----------------------------------------
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(NOT DAO_SWITCH_TU6_ONLY)
 set(DAO_STUBS ${CMAKE_BINARY_DIR}/probe_stubs.cpp)
 add_custom_command(
     OUTPUT ${DAO_STUBS}
@@ -143,14 +158,13 @@ target_include_directories(dao-memtest PRIVATE
     ${DAO_ROOT}/tools/XenonRecomp/XenonUtils)
 target_compile_options(dao-memtest PRIVATE -O2 -fno-strict-aliasing "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/gcc_compat.h")
 target_link_libraries(dao-memtest PRIVATE DAOGuest)
-# PC address for nxlink stdio on hardware, overriding the netloader's: -DDAO_NXLINK_HOST=<PC-IP>
-set(DAO_NXLINK_HOST "" CACHE STRING "PC IP for nxlink stdio")
 if(DAO_NXLINK_HOST)
     target_compile_definitions(dao-memtest PRIVATE DAO_NXLINK_HOST="${DAO_NXLINK_HOST}")
 endif()
 set_target_properties(dao-memtest PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
 target_link_options(dao-memtest PRIVATE -Wl,--gc-sections)
 nx_create_nro(dao-memtest NOICON)
+endif()
 
 # --- Headless boot NRO (Phase 3b/4) -------------------------------------------------------------
 # DAO's runtime (kernel, VFS, loader) on its POSIX branches (ported from dao-android) plus
@@ -404,7 +418,8 @@ elseif(NOT DAO_PGO STREQUAL "OFF")
     message(FATAL_ERROR "DAO_PGO must be OFF, generate, or use (got '${DAO_PGO}')")
 endif()
 
-foreach(target dao-boot dao-memtest)
-    target_compile_definitions(${target} PRIVATE "DAO_SD_LOG_DEFAULT=$<CONFIG:Debug,Profile>")
-endforeach()
+target_compile_definitions(dao-boot PRIVATE "DAO_SD_LOG_DEFAULT=$<CONFIG:Debug,Profile>")
+if(TARGET dao-memtest)
+    target_compile_definitions(dao-memtest PRIVATE "DAO_SD_LOG_DEFAULT=$<CONFIG:Debug,Profile>")
+endif()
 nx_create_nro(dao-boot NOICON)

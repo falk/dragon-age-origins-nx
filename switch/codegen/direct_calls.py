@@ -21,8 +21,8 @@ DECL_BEGIN = "// direct_calls.py: the recompiled functions, for direct calls\n"
 DECL_END = "// direct_calls.py end\n"
 
 
-def process_directory(ppc_dir: pathlib.Path, repo_root: pathlib.Path) -> dict:
-    hooked = find_hooked_functions(repo_root)
+def process_directory(ppc_dir: pathlib.Path, repo_root: pathlib.Path, prefix: str = "") -> dict:
+    hooked = find_hooked_functions(repo_root, prefix=prefix)
     sources = sorted(ppc_dir.glob("ppc_recomp.*.cpp"))
     defined = set()
     for path in sources:

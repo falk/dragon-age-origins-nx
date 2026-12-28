@@ -21,15 +21,17 @@ cp /path/to/disc/packages/core/data/shaders.erf assets/shaders.erf
 bash docker/build.sh
 ```
 
-You can also point directly to an extracted disc's `default.xex` (it automatically picks up `packages/core/data/shaders.erf` beside it) or directly to the Xbox 360 `.iso`:
+You can also point directly to an extracted disc's `default.xex` (it automatically picks up `packages/core/data/shaders.erf` beside it) or directly to the Xbox 360 `.iso` (plus optional Ultimate Edition Disc 2 `.iso` / STFS folder / `default.xexp` for Title Update 6 & DLC):
 
 ```bash
-bash docker/build.sh /path/to/DragonAgeOrigins.iso
+bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso
+bash docker/build.sh /path/to/DragonAgeOrigins_Disc1.iso /path/to/DragonAgeOrigins_Disc2.iso
 ```
 
 The Release build writes:
-- **`out/dragon-age-origins-nx.nro`** (Switch executable, symbols in `out/dragon-age-origins-nx.elf`)
+- **`out/dragon-age-origins-nx.nro`** (Switch executable, symbols in `out/dragon-age-origins-nx.elf`; built for TU6 when Disc 2 / `default.xexp` is given)
 - **`out/shaders/dao_shaders.lib`** (compiled shader library from `shaders.erf`; the 5 D3D9 built-in shaders are embedded in the NRO)
+- **`out/title_update/default.xexp`** and **`out/userdata/content/454108C0/00000002/`** (when Disc 2 is given)
 
 Game files are mounted read-only inside an offline container (`--network none`) and never enter the Docker image.
 

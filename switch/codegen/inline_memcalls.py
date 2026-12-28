@@ -17,21 +17,21 @@ import sys
 
 from common import split_functions, write_if_changed
 
-MEMCPY_CALL = "\tsub_829CA7F0(ctx, base);"
-MEMSET_CALL = "\tsub_829CA750(ctx, base);"
+MEMCPY_CALLS = {"": "\tsub_829CA7F0(ctx, base);", "tu6": "\tsub_82A946D0(ctx, base);"}
+MEMSET_CALLS = {"": "\tsub_829CA750(ctx, base);", "tu6": "\tsub_82A94630(ctx, base);"}
 R5_CONST_RE = re.compile(r"^\tctx\.r5\.(?:s64|u64) = (\d+);$")
 R5_TOUCH_RE = re.compile(r"\bctx\.r5\b")
 MAX_INLINE_BYTES = 64
 
 
-def rewrite_function(chunk: str, counts: dict) -> str:
-    if MEMCPY_CALL not in chunk and MEMSET_CALL not in chunk:
+def rewrite_function(chunk: str, counts: dict, memcpy_call: str, memset_call: str) -> str:
+    if memcpy_call not in chunk and memset_call not in chunk:
         return chunk
     lines = chunk.split("\n")
     changed = False
     for i, line in enumerate(lines):
-        is_cpy = line == MEMCPY_CALL
-        is_set = line == MEMSET_CALL
+        is_cpy = line == memcpy_call
+        is_set = line == memset_call
         if not (is_cpy or is_set):
             continue
         # Scan backward within the same basic block (at most 12 lines) for the last assignment to ctx.r5
@@ -61,12 +61,14 @@ def rewrite_function(chunk: str, counts: dict) -> str:
     return "\n".join(lines)
 
 
-def process_files(files: list[pathlib.Path]) -> dict:
+def process_files(files: list[pathlib.Path], prefix: str = "") -> dict:
+    memcpy_call = MEMCPY_CALLS.get(prefix, MEMCPY_CALLS[""])
+    memset_call = MEMSET_CALLS.get(prefix, MEMSET_CALLS[""])
     counts = {"memcpy": 0, "memset": 0, "files": 0}
     for path in files:
         text = path.read_text(encoding="utf-8")
         hdr, chunks = split_functions(text)
-        new_chunks = [rewrite_function(ch, counts) for _, ch in chunks]
+        new_chunks = [rewrite_function(ch, counts, memcpy_call, memset_call) for _, ch in chunks]
         if write_if_changed(path, hdr + "".join(new_chunks)):
             counts["files"] += 1
     return counts
