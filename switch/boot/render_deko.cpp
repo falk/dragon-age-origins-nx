@@ -977,6 +977,158 @@ void main() {{
             e.game = shader.get();
             library.emplace(key, std::move(shader));
         }
+
+        // Built-in Xbox 360 D3D9 runtime helper shaders (blits, clears, resolves) so a
+        // dao_shaders.lib built solely from shaders.erf works without dumped D3D microcode.
+        struct BuiltinFetch { uint16_t instr; uint8_t reg; uint16_t swz; };
+        auto addBuiltin = [&](uint64_t key, bool pixel, uint32_t outputs, uint32_t microWords,
+                              std::initializer_list<rex::x360::VertexFetchElement> elems,
+                              std::initializer_list<BuiltinFetch> fetchMeta,
+                              std::initializer_list<rex::x360::ShaderSampler> smps,
+                              const char* name, uint32_t spirvId, std::string glsl) {
+            if (library.count(key))
+                return;
+            auto shader = std::make_unique<LibraryShader>();
+            rex::x360::ShaderEntry& e = shader->entry;
+            e.hash = key;
+            e.container_hash = key;
+            e.vertices = !pixel;
+            e.discards = false;
+            e.outputs = outputs;
+            e.number = uint32_t(library.size()) + 1;
+            e.elements.assign(elems);
+            e.samplers.assign(smps);
+            e.microcode.assign(microWords, 0u);
+            for (const BuiltinFetch& f : fetchMeta)
+            {
+                const size_t idx = size_t(f.instr) * 3;
+                if (idx + 1 < e.microcode.size())
+                {
+                    e.microcode[idx] = uint32_t(f.reg & 0x3Fu) << 12;
+                    e.microcode[idx + 1] = uint32_t(f.swz & 0xFFFu);
+                }
+            }
+            shader->spirv = { 0x07230203u, 0x00010000u, 0x44414F00u, 1u, spirvId };
+            e.spirv = shader->spirv;
+            e.glsl = std::move(glsl);
+            e.glsl_salt = 0x44334442494C5400ull ^ spirvId;
+            shader->name = name;
+            e.game = shader.get();
+            library.emplace(key, std::move(shader));
+        };
+
+        static constexpr const char* kSwizzleHelper = R"(
+vec4 dao_swz(vec4 v, uint mask) {
+    if (mask == 4095u) return v;
+    vec4 r = v;
+    for (uint i = 0u; i < 4u; ++i) {
+        uint s = (mask >> (i * 3u)) & 7u;
+        if (s < 4u) r[i] = v[s];
+        else if (s == 4u) r[i] = 0.0;
+        else if (s == 5u) r[i] = 1.0;
+    }
+    return r;
+}
+)";
+        static constexpr const char* kVsOutDecls = R"(
+layout(location = 0) out vec4 oTexCoord0;
+layout(location = 1) out vec4 oTexCoord1;
+layout(location = 2) out vec4 oTexCoord2;
+layout(location = 3) out vec4 oTexCoord3;
+layout(location = 4) out vec4 oTexCoord4;
+layout(location = 5) out vec4 oTexCoord5;
+layout(location = 6) out vec4 oTexCoord6;
+layout(location = 7) out vec4 oTexCoord7;
+layout(location = 8) out vec4 oTexCoord8;
+layout(location = 9) out vec4 oTexCoord9;
+layout(location = 10) out vec4 oTexCoord10;
+layout(location = 11) out vec4 oTexCoord11;
+layout(location = 12) out vec4 oTexCoord12;
+layout(location = 13) out vec4 oTexCoord13;
+layout(location = 14) out vec4 oTexCoord14;
+layout(location = 15) out vec4 oTexCoord15;
+layout(location = 16) out vec4 oColor0;
+layout(location = 17) out vec4 oColor1;
+layout(location = 18) out vec4 oColor2;
+layout(location = 19) out vec4 oColor3;
+layout(location = 20) out vec4 oColor4;
+layout(location = 21) out vec4 oColor5;
+)";
+        static constexpr const char* kZeroRestOuts = R"(
+    oTexCoord1 = vec4(0.0); oTexCoord2 = vec4(0.0); oTexCoord3 = vec4(0.0);
+    oTexCoord4 = vec4(0.0); oTexCoord5 = vec4(0.0); oTexCoord6 = vec4(0.0);
+    oTexCoord7 = vec4(0.0); oTexCoord8 = vec4(0.0); oTexCoord9 = vec4(0.0);
+    oTexCoord10 = vec4(0.0); oTexCoord11 = vec4(0.0); oTexCoord12 = vec4(0.0);
+    oTexCoord13 = vec4(0.0); oTexCoord14 = vec4(0.0); oTexCoord15 = vec4(0.0);
+    oColor1 = vec4(0.0); oColor2 = vec4(0.0); oColor3 = vec4(0.0);
+    oColor4 = vec4(0.0); oColor5 = vec4(0.0);
+)";
+
+        addBuiltin(0x7B61D76C985EEB55ull, true, 0x1u, 27u, {}, {}, { { 0, 12 } },
+            "d3d_7b61d76c985eeb55.psh.fxo", 1u,
+            R"(#version 460
+layout(binding = 1, std140) uniform g_UboPixel { vec4 v[256]; } g_UboPixel_1;
+layout(binding = 0) uniform sampler2D SPIRV_Cross_Combineds0_Texs0_Smp;
+layout(location = 0) in vec4 iTexCoord0;
+layout(location = 0) out vec4 oC0;
+void main() {
+    vec4 s = texture(SPIRV_Cross_Combineds0_Texs0_Smp, iTexCoord0.xy);
+    vec4 t = s.yxzw;
+    if ((s.x - s.y) > g_UboPixel_1.v[255].x)
+        t.y = g_UboPixel_1.v[0].x * s.x;
+    oC0 = t.yxzw;
+}
+)");
+
+        addBuiltin(0x2029F18A344F1325ull, false, 0u, 24u, {}, {}, {},
+            "d3d_2029f18a344f1325.vsh.fxo", 2u,
+            std::string("#version 460\nlayout(binding = 2, std140) uniform g_UboShared { vec4 v[31]; } g_UboShared_1;\n")
+            + kVsOutDecls + R"(void main() {
+    gl_Position = vec4(g_UboShared_1.v[18].xy + g_UboShared_1.v[16].zw, 0.0, 1.0);
+    oTexCoord0 = vec4(0.0); oColor0 = vec4(0.0);
+)" + kZeroRestOuts + "}\n");
+
+        addBuiltin(0x6008F6EB753FFF39ull, false, 0u, 15u,
+            { { 2, 0, 0 } }, { { 2, 0, 0xB48 } }, {},
+            "d3d_6008f6eb753fff39.vsh.fxo", 3u,
+            std::string("#version 460\nlayout(binding = 2, std140) uniform g_UboShared { vec4 v[31]; } g_UboShared_1;\n"
+                        "layout(location = 0) in vec4 iPosition0;\n")
+            + kVsOutDecls + kSwizzleHelper + R"(void main() {
+    vec4 p = dao_swz(iPosition0, floatBitsToUint(g_UboShared_1.v[18].z));
+    vec2 xy = p.xy * g_UboShared_1.v[17].zw + g_UboShared_1.v[18].xy + g_UboShared_1.v[16].zw;
+    gl_Position = vec4(xy, 1.0, 1.0);
+    oTexCoord0 = vec4(0.0); oColor0 = vec4(0.0);
+)" + kZeroRestOuts + "}\n");
+
+        addBuiltin(0x7DBBAE712AC60F46ull, false, 0u, 27u,
+            { { 3, 0, 0 }, { 4, 5, 0 } }, { { 3, 1, 0xA88 }, { 4, 0, 0x688 } }, {},
+            "d3d_7dbbae712ac60f46.vsh.fxo", 4u,
+            std::string("#version 460\nlayout(binding = 2, std140) uniform g_UboShared { vec4 v[31]; } g_UboShared_1;\n"
+                        "layout(location = 0) in vec4 iPosition0;\nlayout(location = 4) in vec4 iTexCoord0;\n")
+            + kVsOutDecls + kSwizzleHelper + R"(void main() {
+    vec4 p = dao_swz(iPosition0, floatBitsToUint(g_UboShared_1.v[18].z));
+    vec4 t0 = mix(iTexCoord0, iTexCoord0.yxwz, bvec4((floatBitsToUint(g_UboShared_1.v[16].y) & 1u) != 0u));
+    vec4 t = dao_swz(t0, floatBitsToUint(g_UboShared_1.v[19].z));
+    vec2 xy = p.xy * g_UboShared_1.v[17].zw + g_UboShared_1.v[18].xy + g_UboShared_1.v[16].zw;
+    gl_Position = vec4(xy, p.z, 1.0);
+    oTexCoord0 = t; oColor0 = t;
+)" + kZeroRestOuts + "}\n");
+
+        addBuiltin(0xAEBD6232E6C5858Eull, false, 0u, 24u,
+            { { 3, 0, 0 }, { 4, 5, 0 } }, { { 3, 1, 0xA88 }, { 4, 0, 0xFC8 } }, {},
+            "d3d_aebd6232e6c5858e.vsh.fxo", 5u,
+            std::string("#version 460\nlayout(binding = 2, std140) uniform g_UboShared { vec4 v[31]; } g_UboShared_1;\n"
+                        "layout(location = 0) in vec4 iPosition0;\nlayout(location = 4) in vec4 iTexCoord0;\n")
+            + kVsOutDecls + kSwizzleHelper + R"(void main() {
+    vec4 p = dao_swz(iPosition0, floatBitsToUint(g_UboShared_1.v[18].z));
+    vec4 t0 = mix(iTexCoord0, iTexCoord0.yxwz, bvec4((floatBitsToUint(g_UboShared_1.v[16].y) & 1u) != 0u));
+    vec4 t = dao_swz(t0, floatBitsToUint(g_UboShared_1.v[19].z));
+    vec2 xy = p.xy * g_UboShared_1.v[17].zw + g_UboShared_1.v[18].xy + g_UboShared_1.v[16].zw;
+    gl_Position = vec4(xy, p.z, 1.0);
+    vec4 uv = vec4(t.xy, 0.0, 0.0);
+    oTexCoord0 = uv; oColor0 = uv;
+)" + kZeroRestOuts + "}\n");
+
         DaoLog(fmt::format("deko render: {} shaders in {} ({} rewritten <=30 GPR, {} with 4 shadow taps, {} with fast clamp math, {} opaque PS cleared of false discard)",
             library.size(), path.string(), rewrittenShaders, halvedShaders, clampedShaders, clearedDiscards).c_str());
         return library;
@@ -994,7 +1146,10 @@ void main() {{
         {
             const char* queries = getenv("DAO_OCCLUSION_QUERIES");
             m_queries = queries && *queries != '0';
-            m_library = LoadLibrary(root / "shaders" / "dao_shaders.lib");
+            const fs::path libPath = fs::exists(root / "shaders" / "dao_shaders.lib")
+                ? (root / "shaders" / "dao_shaders.lib")
+                : (root / "dao_shaders.lib");
+            m_library = LoadLibrary(libPath);
             if (const char* dump = getenv("DAO_RENDER_DUMP"))
                 m_dumpFrame = strtoull(dump, nullptr, 10);
             // DAO_RENDER_SKIP=<hash>,<hash>...: leave out the draws with these vertex or pixel shaders (to find

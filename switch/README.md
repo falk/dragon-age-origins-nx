@@ -12,16 +12,41 @@ Separate from the desktop CMake project. Outputs go under `build-switch/` (nativ
 
 ## Building with Docker (recommended)
 
-Requires an x86-64 Linux shell (or WSL2) with Docker running Linux containers, internet access for the first image build, and `default.xex` from your own Xbox 360 copy of *Dragon Age: Origins* (EN/IT/ES Disc 1, media ID `186A1115`).
+Requires an x86-64 Linux shell (or WSL2) with Docker running Linux containers, internet access for the first image build, and your own Xbox 360 copy of *Dragon Age: Origins* (EN/IT/ES Disc 1, media ID `186A1115`).
 
 ```bash
 mkdir -p assets
-cp /path/to/default.xex assets/default.xex
+cp /path/to/disc/default.xex assets/default.xex
+cp /path/to/disc/packages/core/data/shaders.erf assets/shaders.erf
 bash docker/build.sh
 ```
 
-You can also pass a `default.xex` or Xbox 360 `.iso` path directly (`bash docker/build.sh /path/to/game.iso`).
-The finished Release NRO is written to **`out/dragon-age-origins-nx.nro`** (with symbols in `out/dragon-age-origins-nx.elf`). The game file is mounted read-only inside an offline container (`--network none`) and never enters the Docker image.
+You can also point directly to an extracted disc's `default.xex` (it automatically picks up `packages/core/data/shaders.erf` beside it) or directly to the Xbox 360 `.iso`:
+
+```bash
+bash docker/build.sh /path/to/DragonAgeOrigins.iso
+```
+
+The Release build writes:
+- **`out/dragon-age-origins-nx.nro`** (Switch executable, symbols in `out/dragon-age-origins-nx.elf`)
+- **`out/shaders/dao_shaders.lib`** (compiled shader library from `shaders.erf`; the 5 D3D9 built-in shaders are embedded in the NRO)
+
+Game files are mounted read-only inside an offline container (`--network none`) and never enter the Docker image.
+
+### Switch SD card layout
+
+```text
+sdmc:/switch/dao/
+  dragon-age-origins-nx.nro
+  shaders/dao_shaders.lib
+  game/
+    default.xex
+    ... (extracted Disc 1 files)
+```
+
+Launch `dragon-age-origins-nx.nro` via hbmenu (title override for full RAM). No `env.txt` is required.
+
+### Build options
 
 | Command | Effect |
 |---|---|

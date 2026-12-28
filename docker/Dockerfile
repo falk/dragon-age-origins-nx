@@ -4,6 +4,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       clang g++ cmake ninja-build git bison flex python3 python3-mako meson \
       pkg-config ca-certificates curl zlib1g-dev ccache \
+      glslang-tools spirv-tools \
  && rm -rf /var/lib/apt/lists/*
 
 RUN dkp-pacman -Syu --noconfirm --needed \
@@ -48,6 +49,16 @@ RUN git clone https://github.com/hedge-dev/XenonRecomp.git /opt/dao-deps/XenonRe
  && find /opt/dao-deps/XenonRecomp -name .git -exec rm -rf {} +
 
 ARG JOBS=4
+# SPIRV-Cross for offline dao_shaders.lib generation from shaders.erf.
+RUN git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Cross.git /tmp/spirv-cross \
+ && cmake -S /tmp/spirv-cross -B /tmp/spirv-cross-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+      -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_SHARED=OFF -DSPIRV_CROSS_ENABLE_C_API=OFF \
+ && ninja -C /tmp/spirv-cross-build -j "$JOBS" spirv-cross \
+ && mkdir -p /opt/dao-deps/bin \
+ && cp /tmp/spirv-cross-build/spirv-cross /opt/dao-deps/bin/spirv-cross \
+ && rm -rf /tmp/spirv-cross /tmp/spirv-cross-build
+
 # Patched devkitPro uam (in-memory DKSH output + Maxwell warp fixes) prebuilt for Switch.
 COPY switch/uam /tmp/uam-cfg
 RUN git clone https://github.com/devkitPro/uam.git /opt/dao-deps/uam \

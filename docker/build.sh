@@ -81,15 +81,27 @@ WORK_DIR="$(realpath "$WORK_DIR")"
 OUT_DIR="$(realpath "$OUT_DIR")"
 INPUT_REAL="$(realpath "$INPUT")"
 
-# If given an Xbox 360 ISO, extract default.xex into $WORK_DIR/input/default.xex.
+# If given an Xbox 360 ISO, extract default.xex (and shaders.erf) into $WORK_DIR/input/.
+SHADERS_PATH="${SHADERS_ERF:-}"
 if [[ "${INPUT_REAL,,}" == *.iso ]]; then
     mkdir -p "$WORK_DIR/input"
     XEX_PATH="$WORK_DIR/input/default.xex"
-    echo "==> Extracting default.xex from ISO using scripts/xiso.py"
-    python3 -I "$ROOT/scripts/xiso.py" "$INPUT_REAL" extract "$WORK_DIR/input" default.xex
+    echo "==> Extracting default.xex and packages/core/data/shaders.erf from ISO using scripts/xiso.py"
+    python3 -I "$ROOT/scripts/xiso.py" "$INPUT_REAL" extract "$WORK_DIR/input" default.xex packages/core/data/shaders.erf
     [[ -s "$XEX_PATH" ]] || { echo "Failed to extract default.xex from $INPUT_REAL" >&2; exit 1; }
+    if [[ -z "$SHADERS_PATH" && -s "$WORK_DIR/input/packages/core/data/shaders.erf" ]]; then
+        SHADERS_PATH="$WORK_DIR/input/packages/core/data/shaders.erf"
+    fi
 else
     XEX_PATH="$INPUT_REAL"
+    if [[ -z "$SHADERS_PATH" ]]; then
+        for cand in "$ROOT/assets/shaders.erf" "$(dirname "$XEX_PATH")/packages/core/data/shaders.erf"; do
+            if [[ -s "$cand" ]]; then
+                SHADERS_PATH="$cand"
+                break
+            fi
+        done
+    fi
 fi
 
 if [[ "$(head -c 4 "$XEX_PATH" | tr -cd 'A-Z0-9')" != "XEX2" ]]; then
@@ -114,6 +126,11 @@ DOCKER_MOUNTS=(
     -v "$WORK_DIR:/work"
     -v "$XEX_PATH:/input/default.xex:ro"
 )
+if [[ -n "$SHADERS_PATH" ]]; then
+    SHADERS_REAL="$(realpath "$SHADERS_PATH")"
+    [[ -s "$SHADERS_REAL" ]] || { echo "SHADERS_ERF not found or empty: $SHADERS_PATH" >&2; exit 1; }
+    DOCKER_MOUNTS+=(-v "$SHADERS_REAL:/input/shaders.erf:ro")
+fi
 if [[ -n "${PGO_DIR:-}" ]]; then
     PGO_REAL="$(realpath "$PGO_DIR")"
     [[ -d "$PGO_REAL" ]] || { echo "PGO_DIR not found: $PGO_DIR" >&2; exit 1; }
@@ -138,6 +155,13 @@ if [[ -f "$WORK_DIR/out/dao-boot.nro" ]]; then
 fi
 if [[ -f "$WORK_DIR/out/dao-boot.elf" ]]; then
     cp -f "$WORK_DIR/out/dao-boot.elf" "$OUT_DIR/dragon-age-origins-nx.elf"
+fi
+if [[ -f "$WORK_DIR/out/shaders/dao_shaders.lib" ]]; then
+    mkdir -p "$OUT_DIR/shaders"
+    cp -f "$WORK_DIR/out/shaders/dao_shaders.lib" "$OUT_DIR/shaders/dao_shaders.lib"
+    echo "Built $OUT_DIR/shaders/dao_shaders.lib"
+else
+    echo "Note: shaders.erf was not found (checked assets/shaders.erf and <xex dir>/packages/core/data/shaders.erf); skipped dao_shaders.lib."
 fi
 for f in dao-probe.nro dao-memtest.nro; do
     if [[ -f "$WORK_DIR/out/$f" ]]; then
