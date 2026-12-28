@@ -143,7 +143,7 @@ target_include_directories(dao-memtest PRIVATE
     ${DAO_ROOT}/tools/XenonRecomp/XenonUtils)
 target_compile_options(dao-memtest PRIVATE -O2 -fno-strict-aliasing "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/gcc_compat.h")
 target_link_libraries(dao-memtest PRIVATE DAOGuest)
-# PC address for nxlink stdio on hardware, overriding the netloader's: -DDAO_NXLINK_HOST=10.0.0.83
+# PC address for nxlink stdio on hardware, overriding the netloader's: -DDAO_NXLINK_HOST=<PC-IP>
 set(DAO_NXLINK_HOST "" CACHE STRING "PC IP for nxlink stdio")
 if(DAO_NXLINK_HOST)
     target_compile_definitions(dao-memtest PRIVATE DAO_NXLINK_HOST="${DAO_NXLINK_HOST}")
