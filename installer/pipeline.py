@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import deps, shortcuts, sources, toolchain
-from .util import (BUNDLE, EXE, BUNDLED, GIT, IS_WINDOWS, REPO, SCRIPTS, SOURCE, VERSION, InstallError, check_host,
-                   clean_env, human_size, run)
+from .util import (BUNDLE, EXE, BUNDLED, GIT, IS_WINDOWS, REPO, SCRIPTS, SOURCE, VERSION, BadInput, InstallError,
+                   check_host, clean_env, human_size, run)
 
 sys.path.insert(0, SCRIPTS)
 import patch_recompiler  # noqa: E402
@@ -122,15 +122,15 @@ def _file_sha1(path):
 
 def check_iso(reporter, iso):
     if not iso.is_file():
-        raise InstallError(f"{iso} is not a file.")
+        raise BadInput("iso", f"{iso} is not a file.")
     try:
         sha1 = _iso_xex_sha1(iso)
     except (ValueError, OSError) as e:
-        raise InstallError(f"{iso}: {e}")
+        raise BadInput("iso", f"{iso}: {e}")
     if sha1 is None:
-        raise InstallError(f"{iso} has no default.xex; it is not an Xbox 360 game disc image.")
+        raise BadInput("iso", f"{iso} has no default.xex; it is not an Xbox 360 game disc image.")
     if sha1 != deps.GAME_XEX_SHA1:
-        raise InstallError(f"{iso} is not the supported game: this recompilation is made for "
+        raise BadInput("iso", f"{iso} is not the supported game: this recompilation is made for "
                            f"{deps.GAME_TITLE} and its default.xex differs (SHA-1 {sha1}).")
     reporter.log(f"{iso.name}: {deps.GAME_TITLE}")
 
@@ -209,6 +209,8 @@ def install_title_update(reporter, package, update):
     """Extracts Title Update 6's or 7's package (the player's file, checked first) into
     title_update/. 7 replaces 6 (it holds 6's changes); 7 over 7 and 6 over 7 are
     refused, and a folder holding anything else is left alone."""
+    if not package.is_file():
+        raise BadInput("title_update", f"{package} is not a file.")
     work = update.with_name(update.name + ".partial")
     xexp = update / "default.xexp"
     installed = deps.TU_XEXP_SHA1S.get(_file_sha1(xexp), 0) if xexp.is_file() else 0
@@ -221,10 +223,11 @@ def install_title_update(reporter, package, update):
     try:
         with stfs.Package(package) as pkg:
             if pkg.title_id != deps.GAME_TITLE_ID or pkg.content_type != stfs.CONTENT_INSTALLER:
-                raise InstallError(f"{package.name} is not a title update for {deps.GAME_TITLE}.")
+                raise BadInput("title_update", f"{package.name} is not a title update for {deps.GAME_TITLE}.")
             if pkg.media_id != deps.GAME_MEDIA_ID:
-                raise InstallError(f"{package.name} is the title update for another edition of the game (disc "
-                                   f"{pkg.media_id:08X}); yours needs the one for disc {deps.GAME_MEDIA_ID:08X}.")
+                raise BadInput("title_update",
+                               f"{package.name} is the title update for another edition of the game (disc "
+                               f"{pkg.media_id:08X}); yours needs the one for disc {deps.GAME_MEDIA_ID:08X}.")
             _remove_folder(work)
             reporter.log(f"Extracting {pkg.display_name} ({len(pkg.files)} files) to {update}")
 
@@ -234,14 +237,14 @@ def install_title_update(reporter, package, update):
 
             pkg.extract(work, progress)
     except stfs.Error as e:
-        raise InstallError(f"{package.name}: {e}.")
+        raise BadInput("title_update", f"{package.name}: {e}.")
     except OSError as e:
         raise InstallError(f"Can't extract {package} to {work}: {e}")
     xexp = work / "default.xexp"
     number = deps.TU_XEXP_SHA1S.get(_file_sha1(xexp), 0) if xexp.is_file() else 0
     if not number:
         _remove_folder(work)
-        raise InstallError(f"{package.name} is not Title Update 6 or 7, the ones the game is made for.")
+        raise BadInput("title_update", f"{package.name} is not Title Update 6 or 7, the ones the game is made for.")
     if number <= installed:
         _remove_folder(work)
         reporter.log(f"Title Update {installed} is already installed in {update}.")
@@ -558,6 +561,8 @@ def install(reporter, built, dest, with_shortcuts=False):
     shutil.copy2(sl_bin / "nvngx_dlss.license.txt", dest / "nvidia_dlss_license.txt")
     # The Anti-Lag 2 SDK's header is built into the exe: its license (MIT) goes with it.
     shutil.copy2(REPO / "thirdparty" / "antilag2" / "LICENSE.txt", dest / "amd_antilag2_license.txt")
+    # So are SMAA's shader and lookup textures: its license (MIT) too.
+    shutil.copy2(REPO / "thirdparty" / "smaa" / "LICENSE.txt", dest / "smaa_license.txt")
     _remove_neural_rendering(reporter, dest)
     for folder in ("userdata", "mods"):
         (dest / folder).mkdir(exist_ok=True)
@@ -601,17 +606,15 @@ def append_engine(launcher, engine_dir, out):
     Path(out).write_bytes(image + data + footer)
 
 
-def build_setup(reporter, engine, out, jobs=0):
+def build_setup(reporter, engine, out, jobs=0, llvm="download"):
     """Builds what players download: DAORecomp.exe with the launcher and its Install view
     but no game code (DAO_LAUNCHER_ONLY), with the installer's folder `engine` in it.
-    Accepts the Microsoft build tools license for the download (as the CI does)."""
+    Accepts the Microsoft build tools license for the download (as the CI does).
+    `llvm` as install.py's --llvm: releases use the pinned download."""
     check_host()
-    if not IS_WINDOWS:
-        raise InstallError("The launcher-only exe is built on Windows.")
     toolchain.ensure_git(reporter)
     sources.ensure_all(reporter)
-    # (The pinned LLVM, never one the build machine happens to have.)
-    tc = toolchain.ensure_toolchain(reporter, True, "download")
+    tc = toolchain.ensure_toolchain(reporter, True, llvm)
     build = BUILD / "setup"
     # For any AVX processor: this is the exe players download.
     _configure(reporter, tc, REPO, build, {"DAO_LAUNCHER_ONLY": "ON", "DAO_VERSION": VERSION,

@@ -7,12 +7,20 @@
 //
 // PC archives (.erf and .rim, ERF V2.0 and V2.2) become loose files next to them
 // (in override/, which the game reads loose files from), and PC packages (.dazip)
-// are unpacked into override/<package name>/ first. Add-in modules (new areas or
-// campaigns) in them are left out: the 360 version can't load them.
+// are unpacked into override/<package name>/ first. Their add-ins that extend a
+// campaign go to the mod's addins/ folder (see mods/mods.h), which the game loads
+// as downloadable content; other add-in modules (new areas or campaigns) are left
+// out.
 //
 // Where a mod replaces a game model, material or texture that the 360 version has
 // smaller copies of for distant models (_2/_3 models, _l2/_l3 materials, l2/l3
 // textures), those are made from the mod's too, so the game's don't show instead.
+//
+// Textures whose longer side is over 1024 lose their largest mip levels until it
+// isn't (the 360's memory). Models drawing one of the game's meshes take the palette
+// order of the game's model of it, and face morphs made for the game's heads take
+// the game's vertices (the 360's head meshes order theirs differently): see the
+// notes shown after converting.
 //
 // Files that can't be converted are left out, and said so. The mod's PC files are
 // moved to mods/.originals/<mod folder>/ (which keeps their paths), so converting

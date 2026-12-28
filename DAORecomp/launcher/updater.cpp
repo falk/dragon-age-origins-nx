@@ -7,6 +7,7 @@
 
 #include "handle.h"
 #include "hash.h"
+#include "launcher/appimage.h"
 #include "program.h"
 #include "version.h"
 
@@ -183,9 +184,9 @@ namespace dao::launcher
     Updater::Updater() : shared_(std::make_shared<Shared>()), installRoot_(ProgramPath().parent_path())
     {
         // Updates go into an install made by the installer (its game files are
-        // what it rebuilds from), and only on Windows (under Wine/Proton the
-        // installer can't run).
-        installable_ = !IsUnderWine() && IsInstalledGame(installRoot_);
+        // what it rebuilds from): on Windows, and under Proton from the Linux
+        // AppImage (other Wine/Proton setups can't run the installer).
+        installable_ = !Managed() && (!IsUnderWine() || appimage::Active()) && IsInstalledGame(installRoot_);
         // The last update's installer (it may still be closing, then it goes next time).
         std::error_code ec;
         if (installable_)
@@ -202,10 +203,23 @@ namespace dao::launcher
         return ParseVersion(Version()).has_value();
     }
 
+    bool Updater::Managed()
+    {
+        // (Only a folder the portable zip made counts: an installer-made install started
+        // with the variable set still updates itself.)
+        static const bool managed = [] {
+            const wchar_t* value = _wgetenv(L"RECOMPLAUNCHER");
+            std::error_code ec;
+            return value && wcscmp(value, L"1") == 0 &&
+                fs::is_regular_file(ProgramPath().parent_path() / "recomplauncher.json", ec);
+        }();
+        return managed;
+    }
+
     void Updater::Check(UpdateChannel channel)
     {
         const State state = shared_->state;
-        if (!IsRelease() || state == State::Checking || state == State::Downloading || state == State::Ready)
+        if (!IsRelease() || Managed() || state == State::Checking || state == State::Downloading || state == State::Ready)
             return;
         {
             std::lock_guard lock(shared_->mutex);

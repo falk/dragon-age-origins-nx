@@ -42,9 +42,9 @@ Mods for the PC version
 -----------------------
 Most mods are made for the PC version, and not all of them can work on this one.
 The launcher warns of what it finds in a mod that may not work (select the mod
-to see the warnings), such as menus or sounds made for the PC, add-in areas and
+to see the warnings), such as menus or sounds made for the PC, new areas and
 campaigns, scripts newer than the game's, whole game tables, programs and very
-large textures. It shows a notice about this the first time the Mods page opens.
+large textures (converting shrinks those). It shows a notice about this the first time the Mods page opens.
 
 PC models, textures and archives (.msh/.mmh and other GFF files marked PC,
 .dds, PC .erf/.rim, .dazip) can't be read by this version and would crash it,
@@ -52,7 +52,24 @@ so the launcher marks such mods "(PC version)" and doesn't load them. Select one
 and press Convert to turn its files into the Xbox 360 version's formats: GFF
 files are rewritten in the 360's byte order and layouts, meshes' vertices and
 .dds textures (to .xds) converted, archives and packages unpacked into
-override/, and smaller copies made for distant models where the game has them.
-Files that can't be converted are left out and listed. The mod's PC files are
+override/ (add-ins: see below), and smaller copies made for distant models where the game has them.
+Files that can't be converted are left out and listed; but a problem with a
+character's model or mesh stops the conversion without changing anything, and a
+skinned mesh replacing a game file needs its PC model (.mmh) in the mod (but
+for the nude bodies, feet and hands, whose models the converter makes from the
+game's own when a mod has only the meshes). Textures whose longer side is over
+1024 are shrunk until it is 1024 (the Xbox 360 has 512 MB of memory in all, and
+a mod full of 2048x2048 textures can run the game out of it); menu atlases
+(atl_*) keep their size. Face
+morphs (.mor) made for the PC's head meshes, whose vertices the 360's are in
+another order, keep the game's face shapes: the mod's textures and models for
+those faces work, its changes to their shape can't. The mod's PC files are
 moved to mods/.originals/<mod folder>/, keeping their paths, so you can undo it
 by moving them back.
+
+Add-ins (.dazip packages with a Manifest.xml, such as Extra Dog Slot) that
+extend the main campaign are converted too: their files go to the mod's
+addins/ folder, with a manifest the Xbox 360 version reads, and the game loads
+them as it does downloadable content while the mod is enabled. Add-ins that
+add new areas or a whole campaign of their own can't be loaded; their other
+files are still used.

@@ -159,6 +159,18 @@ namespace dao
     }
 #endif
 
+    // UTF-8 `text` cut to at most `bytes`, not in the middle of a character.
+    inline std::string Truncate(std::string text, size_t bytes)
+    {
+        if (text.size() > bytes)
+        {
+            while (bytes > 0 && (uint8_t(text[bytes]) & 0xC0) == 0x80)
+                bytes--;
+            text.resize(bytes);
+        }
+        return text;
+    }
+
     // ASCII lowercase.
     inline std::string Lower(std::string_view text)
     {
