@@ -1,9 +1,12 @@
 # Game data and everything derived from it: never commit or share these.
 *.iso
 *.xex
+/assets/
 /game/
+/out/
 /ppc/
 /ppc_tu6/
+/ppc_switch/
 /analysis/
 /userdata/
 /dlc/

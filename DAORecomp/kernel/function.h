@@ -119,8 +119,14 @@ namespace dao::bridge::detail
     }
 }
 
+#if defined(__SWITCH__) && defined(NDEBUG) && !defined(DAO_TRACE_IMPORTS)
+#define DAO_NOTE_IMPORT(name, ctx) ((void)0)
+#else
+#define DAO_NOTE_IMPORT(name, ctx) ::dao::kernel::NoteImport((name), (ctx))
+#endif
+
 #define DAO_IMPORT_AS(importName, func) \
-    PPC_FUNC(__imp__##importName)     {         (void)base;         ::dao::kernel::NoteImport(#importName, ctx); \
+    PPC_FUNC(__imp__##importName)     {         (void)base;         DAO_NOTE_IMPORT(#importName, ctx); \
         LOGT(#importName "({:08X}, {:08X}, {:08X}, {:08X}) lr {:08X}", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, uint32_t(ctx.lr));         ::dao::bridge::detail::InvokeImpl<&func>(ctx, &func);     }
 
 #define DAO_IMPORT(name) DAO_IMPORT_AS(name, name)

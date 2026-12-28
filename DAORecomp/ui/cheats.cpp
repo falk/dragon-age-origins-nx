@@ -97,6 +97,7 @@ namespace
     };
     std::mutex s_requestsMutex;
     std::vector<Request> s_requests; // while the menu is open
+    std::vector<Request> s_requestsWithoutMenu; // cheats::RunWithoutMenu
 
     // Asked for (any thread): the time, or 0.
     std::atomic<int64_t> s_toggleAt{ 0 };
@@ -385,6 +386,16 @@ namespace dao::ui
             }
             // (In a menu: waits for it to close.)
         }
+        if (playing)
+        {
+            std::vector<Request> requests;
+            {
+                std::lock_guard lock(s_requestsMutex);
+                requests.swap(s_requestsWithoutMenu);
+            }
+            for (const Request& request : requests)
+                RunRequest(base, request);
+        }
         if (!s_open)
             return;
         if (!playing)
@@ -424,6 +435,18 @@ namespace dao::ui
             std::lock_guard lock(s_requestsMutex);
             if (s_open)
                 s_requests.push_back({ std::string(name), std::string(value), scope });
+        }
+
+        void RunWithoutMenu(std::string_view name, std::string_view value)
+        {
+            if (name.empty() || name.size() > kMaxText || value.size() > kMaxText)
+            {
+                LOGW("Cheats: {} not run (its name or value is too long)", name);
+                return;
+            }
+            LOGI("Cheats: {} asked for (runs in exploration or combat)", name);
+            std::lock_guard lock(s_requestsMutex);
+            s_requestsWithoutMenu.push_back({ std::string(name), std::string(value), Scope::Hero });
         }
 
         State GetState()

@@ -63,19 +63,19 @@
  * Eight is plenty: measurements never showed more than two threads inside the handler at once, and
  * they are 512 KB of .bss, which take no space in the NRO.
  */
-#define REX_EXC_RANURAS 8
-#define REX_EXC_PILA 0x10000   /* 64 KB per slot -> shift of 16 */
-#define REX_EXC_VOLCADO 0x400  /* the dump takes 0x340 -> shift of 10 */
+#define REX_EXC_SLOTS 8
+#define REX_EXC_STACK 0x10000   /* 64 KB per slot -> shift of 16 */
+#define REX_EXC_DUMP 0x400  /* the dump takes 0x340 -> shift of 10 */
 
 extern "C" {
-alignas(16) uint8_t g_rex_exc_pilas[REX_EXC_RANURAS][REX_EXC_PILA];
-alignas(16) uint8_t g_rex_exc_volcados[REX_EXC_RANURAS][REX_EXC_VOLCADO];
-alignas(16) uint32_t g_rex_exc_ocupadas[REX_EXC_RANURAS];
+alignas(16) uint8_t g_rex_exc_stacks[REX_EXC_SLOTS][REX_EXC_STACK];
+alignas(16) uint8_t g_rex_exc_dumps[REX_EXC_SLOTS][REX_EXC_DUMP];
+alignas(16) uint32_t g_rex_exc_busy[REX_EXC_SLOTS];
 }
 
-static_assert(sizeof(ThreadExceptionDump) <= REX_EXC_VOLCADO,
-              "el volcado ya no cabe en la ranura");
-static_assert(REX_EXC_RANURAS == 8, "el ensamblador compara contra 8 a mano");
+static_assert(sizeof(ThreadExceptionDump) <= REX_EXC_DUMP,
+              "the dump no longer fits its slot");
+static_assert(REX_EXC_SLOTS == 8, "the assembly compares against 8 by hand");
 
 
 /*
@@ -138,35 +138,35 @@ __asm__(".text\n"
          * the kernel frame, and both are needed below.
          */
         ".Lrex_exc_dump:\n"
-        "    adrp x6, g_rex_exc_ocupadas\n"
-        "    add  x6, x6, :lo12:g_rex_exc_ocupadas\n"
+        "    adrp x6, g_rex_exc_busy\n"
+        "    add  x6, x6, :lo12:g_rex_exc_busy\n"
         "    mov  w7, wzr\n"
-        ".Lrex_exc_pide:\n"
+        ".Lrex_exc_claim:\n"
         "    add  x5, x6, x7, lsl #2\n"
         "    ldaxr w4, [x5]\n"
-        "    cbnz w4, .Lrex_exc_siguiente\n"
+        "    cbnz w4, .Lrex_exc_next\n"
         "    mov  w3, #1\n"
         "    stlxr w4, w3, [x5]\n"
-        "    cbz  w4, .Lrex_exc_cogida\n"
-        "    b    .Lrex_exc_pide\n"
-        ".Lrex_exc_siguiente:\n"
+        "    cbz  w4, .Lrex_exc_taken\n"
+        "    b    .Lrex_exc_claim\n"
+        ".Lrex_exc_next:\n"
         "    clrex\n"
         "    add  w7, w7, #1\n"
         "    cmp  w7, #8\n"
-        "    b.lo .Lrex_exc_pide\n"
+        "    b.lo .Lrex_exc_claim\n"
         /*
          * All taken: go back to the first one and wait. A thread stalled here is far
          * less harmful than two writing to the same dump.
          */
         "    mov  w7, wzr\n"
-        "    b    .Lrex_exc_pide\n"
-        ".Lrex_exc_cogida:\n"
+        "    b    .Lrex_exc_claim\n"
+        ".Lrex_exc_taken:\n"
         /*
          * This slot's dump, with the slot number in pad[0], which the resume branch
          * reads from the copy to release it.
          */
-        "    adrp x2, g_rex_exc_volcados\n"
-        "    add  x2, x2, :lo12:g_rex_exc_volcados\n"
+        "    adrp x2, g_rex_exc_dumps\n"
+        "    add  x2, x2, :lo12:g_rex_exc_dumps\n"
         "    add  x2, x2, x7, lsl #10\n"
         "    mov  x5, x2\n"
         "    str  w0,  [x2], #4\n"
@@ -198,9 +198,9 @@ __asm__(".text\n"
         "    str  x29, [x2], #8\n"
         "    ldr  x3, [x1], #8\n"
         "    str  x3, [x2], #8\n"
-        /* Top of this slot's stack: base + (ranura + 1) * 64 KB. */
-        "    adrp x4, g_rex_exc_pilas\n"
-        "    add  x4, x4, :lo12:g_rex_exc_pilas\n"
+        /* Top of this slot's stack: base + (slot + 1) * 64 KB. */
+        "    adrp x4, g_rex_exc_stacks\n"
+        "    add  x4, x4, :lo12:g_rex_exc_stacks\n"
         "    add  x7, x7, #1\n"
         "    add  x4, x4, x7, lsl #16\n"
         "    ldr  x3, [x1]\n"
@@ -251,8 +251,8 @@ __asm__(".text\n"
          */
         "    ldr  w3, [x2, #4]\n"
         "    and  w3, w3, #7\n"
-        "    adrp x4, g_rex_exc_ocupadas\n"
-        "    add  x4, x4, :lo12:g_rex_exc_ocupadas\n"
+        "    adrp x4, g_rex_exc_busy\n"
+        "    add  x4, x4, :lo12:g_rex_exc_busy\n"
         "    add  x4, x4, x3, lsl #2\n"
         "    stlr wzr, [x4]\n"
         "    ldp  x3, x4, [x2, #16]\n"
@@ -296,22 +296,22 @@ __asm__(".text\n"
  * hand and trusted. If libnx changes the structure, this breaks at compile time
  * instead of jumping to a made-up address.
  */
-_Static_assert(offsetof(ThreadExceptionDump, cpu_gprs) == 16, "gprs movidos");
-_Static_assert(sizeof(CpuRegister) == 8, "CpuRegister ya no son 8 bytes");
-_Static_assert(offsetof(ThreadExceptionDump, fp) == 248, "fp movido");
-_Static_assert(offsetof(ThreadExceptionDump, lr) == 256, "lr movido");
-_Static_assert(offsetof(ThreadExceptionDump, sp) == 264, "sp movido");
-_Static_assert(offsetof(ThreadExceptionDump, pc) == 272, "pc movido");
-_Static_assert(offsetof(ThreadExceptionDump, fpu_gprs) == 288, "NEON movidos");
-_Static_assert(sizeof(FpuRegister) == 16, "FpuRegister ya no son 16 bytes");
-_Static_assert(offsetof(ThreadExceptionDump, pstate) == 800, "pstate movido");
-_Static_assert(offsetof(ThreadExceptionDump, far) == 816, "far movido");
-_Static_assert(sizeof(ThreadExceptionDump) <= 0x340, "el volcado ya no cabe en la copia");
+_Static_assert(offsetof(ThreadExceptionDump, cpu_gprs) == 16, "gprs moved");
+_Static_assert(sizeof(CpuRegister) == 8, "CpuRegister is no longer 8 bytes");
+_Static_assert(offsetof(ThreadExceptionDump, fp) == 248, "fp moved");
+_Static_assert(offsetof(ThreadExceptionDump, lr) == 256, "lr moved");
+_Static_assert(offsetof(ThreadExceptionDump, sp) == 264, "sp moved");
+_Static_assert(offsetof(ThreadExceptionDump, pc) == 272, "pc moved");
+_Static_assert(offsetof(ThreadExceptionDump, fpu_gprs) == 288, "NEON registers moved");
+_Static_assert(sizeof(FpuRegister) == 16, "FpuRegister is no longer 16 bytes");
+_Static_assert(offsetof(ThreadExceptionDump, pstate) == 800, "pstate moved");
+_Static_assert(offsetof(ThreadExceptionDump, far) == 816, "far moved");
+_Static_assert(sizeof(ThreadExceptionDump) <= 0x340, "the dump no longer fits the copy");
 /* The frame the kernel restores, the one the exception entry writes. */
-_Static_assert(offsetof(ThreadExceptionFrameA64, lr) == 72, "lr del marco movido");
-_Static_assert(offsetof(ThreadExceptionFrameA64, sp) == 80, "sp del marco movido");
-_Static_assert(offsetof(ThreadExceptionFrameA64, elr_el1) == 88, "pc del marco movido");
-_Static_assert(offsetof(ThreadExceptionFrameA64, pstate) == 96, "pstate del marco movido");
+_Static_assert(offsetof(ThreadExceptionFrameA64, lr) == 72, "frame lr moved");
+_Static_assert(offsetof(ThreadExceptionFrameA64, sp) == 80, "frame sp moved");
+_Static_assert(offsetof(ThreadExceptionFrameA64, elr_el1) == 88, "frame pc moved");
+_Static_assert(offsetof(ThreadExceptionFrameA64, pstate) == 96, "frame pstate moved");
 
 __asm__(
     ".text\n"

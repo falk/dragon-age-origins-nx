@@ -311,13 +311,17 @@ namespace dao::imp
         // Written next to it and swapped in, so a crash mid-write keeps the old value
         // (not with WriteFileAtomically: this one is written through to the disk).
         const fs::path path = ProfileDir() / fmt::format("{:08X}.bin", id);
-        const fs::path temp = fs::path(path).concat(L".tmp");
+        const fs::path temp = fs::path(path).concat(".tmp");
         FILE* f = _wfopen(temp.c_str(), L"wb");
         if (!f)
             return;
         const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
-        if (fclose(f) != 0 || !written ||
-            !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#ifdef _WIN32
+        const auto moved = [&] { return MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0; };
+#else
+        const auto moved = [&] { std::error_code error; dao::ReplaceFile(temp, path, error); return !error; };
+#endif
+        if (fclose(f) != 0 || !written || !moved())
         {
             LOGW("Profile setting {:08X}: can't save it", id);
             fs::remove(temp, ec);
@@ -580,6 +584,8 @@ namespace dao::imp
         NotifyListener() : KernelObject(ObjectType::NotifyListener) {}
         uint64_t mask = 0;
         std::deque<std::pair<uint32_t, uint32_t>> queue; // guarded by the dispatcher lock
+        // The queue's length without the lock: the game polls XNotifyGetNext every frame.
+        std::atomic<uint32_t> queued{ 0 };
 
         bool IsWaitable() const override { return true; }
         bool IsSignaled(GuestThread*) const override { return !queue.empty(); }
@@ -593,6 +599,7 @@ namespace dao::imp
     {
         auto lock = LockDispatcher();
         listener.queue.emplace_back(id, param);
+        listener.queued.store(uint32_t(listener.queue.size()), std::memory_order_release);
         NotifyDispatcher(listener);
     }
 
@@ -648,7 +655,7 @@ namespace dao::imp
             return false;
         *idOut = 0;
         auto listener = LookupHandle<NotifyListener>(handle, ObjectType::NotifyListener);
-        if (!listener)
+        if (!listener || listener->queued.load(std::memory_order_acquire) == 0)
             return false;
 
         auto lock = LockDispatcher();
@@ -661,6 +668,7 @@ namespace dao::imp
                 *paramOut = it->second;
             LOGT("XNotifyGetNext -> {:08X} ({:08X})", it->first, it->second);
             listener->queue.erase(it);
+            listener->queued.store(uint32_t(listener->queue.size()), std::memory_order_release);
             return true;
         }
         return false;

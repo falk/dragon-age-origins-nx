@@ -60,16 +60,21 @@ namespace
     }
 }
 
-int main(int, char**)
+int main(int argc, char** argv)
 {
     consoleInit(nullptr);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
 
-    fsdevMountSdmc();
-    mkdir("sdmc:/switch/dao-diag", 0777);
-    g_log = fopen("sdmc:/switch/dao-diag/diag.log", "w");
+    const bool sdLog = argc > 1 && strncmp(argv[1], "DAO_SD_LOG=", 11) == 0
+        ? strcmp(argv[1], "DAO_SD_LOG=1") == 0 : DAO_SD_LOG_DEFAULT;
+    if (sdLog)
+    {
+        fsdevMountSdmc();
+        mkdir("sdmc:/switch/dao-diag", 0777);
+        g_log = fopen("sdmc:/switch/dao-diag/diag.log", "w");
+    }
 
     const uint32_t hos = hosversionGet();
     Line("DAO Switch diagnostic 0.1.0 (libnx %s)", LIBNX_PACKAGE);
@@ -100,7 +105,8 @@ int main(int, char**)
     Line("Clean exit.");
     if (g_log)
         fclose(g_log);
-    fsdevUnmountAll();
+    if (sdLog)
+        fsdevUnmountAll();
     consoleExit(nullptr);
     return 0;
 }

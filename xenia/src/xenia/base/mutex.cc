@@ -10,7 +10,7 @@
 #include "xenia/base/mutex.h"
 #if XE_PLATFORM_WIN32 == 1
 #include "xenia/base/platform_win.h"
-#elif XE_PLATFORM_LINUX == 1
+#elif XE_PLATFORM_LINUX == 1 && XE_ENABLE_FAST_LINUX_MUTEX == 1
 #include <linux/futex.h>
 #include <pthread.h>
 #include <sys/syscall.h>

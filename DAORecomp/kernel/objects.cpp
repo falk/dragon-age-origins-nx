@@ -4,29 +4,62 @@
 #include "memory.h"
 
 #include <unordered_set>
+#include <utility>
 
 namespace dao::kernel
 {
     static std::mutex s_dispatchMutex;
 
-    // A thread's wakeup. Notified with the dispatcher lock held: the thread only
-    // leaves its wait, and so its registrations, with the lock.
+    // A thread's wakeup, backed by permanent slots so condition_variable::notify_one() can
+    // safely run AFTER releasing s_dispatchMutex (avoids waking a waiter straight into svcArbitrateLock).
     struct DispatchWaiter
     {
         std::condition_variable cv;
     };
 
-    static thread_local DispatchWaiter t_waiter;
+    static DispatchWaiter& ThreadWaiter()
+    {
+        struct Slot { std::atomic<bool> inUse{false}; DispatchWaiter waiter; };
+        static constexpr size_t kMaxSlots = 96;
+        static Slot s_slots[kMaxSlots];
+        struct Handle
+        {
+            size_t idx = kMaxSlots;
+            DispatchWaiter* ptr = nullptr;
+            Handle()
+            {
+                for (size_t i = 0; i < kMaxSlots; ++i)
+                {
+                    bool expected = false;
+                    if (s_slots[i].inUse.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+                    {
+                        idx = i;
+                        ptr = &s_slots[i].waiter;
+                        return;
+                    }
+                }
+                ptr = new DispatchWaiter(); // fallback if >96 concurrent threads (leaked safely)
+            }
+            ~Handle()
+            {
+                if (idx < kMaxSlots)
+                    s_slots[idx].inUse.store(false, std::memory_order_release);
+            }
+        };
+        static thread_local Handle t_handle;
+        return *t_handle.ptr;
+    }
 
     static void AddWaiter(KernelObject& object)
     {
-        object.waiters.push_back(&t_waiter);
+        object.waiters.push_back(&ThreadWaiter());
     }
 
     static void RemoveWaiter(KernelObject& object)
     {
         auto& waiters = object.waiters;
-        const auto it = std::find(waiters.begin(), waiters.end(), &t_waiter);
+        DispatchWaiter* w = &ThreadWaiter();
+        const auto it = std::find(waiters.begin(), waiters.end(), w);
         *it = waiters.back();
         waiters.pop_back();
     }
@@ -42,10 +75,36 @@ namespace dao::kernel
             waiter->cv.notify_one();
     }
 
+    // Collect waiter pointers under lock, release lock, then notify (avoids lock-convoy on Horizon).
+    static void NotifyDispatcherUnlocked(std::unique_lock<std::mutex>& lock, KernelObject& object)
+    {
+        const size_t n = object.waiters.size();
+        if (n == 0)
+        {
+            lock.unlock();
+            return;
+        }
+        DispatchWaiter* stackBuf[8];
+        std::vector<DispatchWaiter*> heapBuf;
+        DispatchWaiter** ptrs = stackBuf;
+        if (n > 8)
+        {
+            heapBuf = object.waiters;
+            ptrs = heapBuf.data();
+        }
+        else
+        {
+            std::copy_n(object.waiters.data(), n, stackBuf);
+        }
+        lock.unlock();
+        for (size_t i = 0; i < n; ++i)
+            ptrs[i]->cv.notify_one();
+    }
+
     void WaitDispatcherChange(std::unique_lock<std::mutex>& lock, KernelObject& object)
     {
         AddWaiter(object);
-        t_waiter.cv.wait(lock);
+        ThreadWaiter().cv.wait(lock);
         RemoveWaiter(object);
     }
 
@@ -117,12 +176,15 @@ namespace dao::kernel
         signaled = true;
         SyncGuest();
         if (!previous)
-            NotifyDispatcher(*this);
+            NotifyDispatcherUnlocked(lock, *this);
         return previous;
     }
 
     int32_t Event::Reset()
     {
+        // Already clear: nothing to change or publish, so skip the contended dispatcher lock.
+        if (!std::atomic_ref<bool>(signaled).load(std::memory_order_relaxed))
+            return 0;
         auto lock = LockDispatcher();
         const int32_t previous = signaled;
         signaled = false;
@@ -161,7 +223,7 @@ namespace dao::kernel
         count += adjustment;
         SyncGuest();
         if (adjustment > 0)
-            NotifyDispatcher(*this);
+            NotifyDispatcherUnlocked(lock, *this);
         return previous;
     }
 
@@ -248,7 +310,7 @@ namespace dao::kernel
             owner = nullptr;
         SyncGuest();
         if (!owner)
-            NotifyDispatcher(*this);
+            NotifyDispatcherUnlocked(lock, *this);
         return previous;
     }
 
@@ -602,7 +664,96 @@ namespace dao::kernel
 
     // ----------------------------------------------------------------- waiting
 
+    // What the guest's threads spend waiting, for the 10-second report with the file reads (xboxkrnl_io.cpp):
+    // object waits, timed sleeps (how much longer than asked) and Sleep(0) polls (yields and the short sleeps
+    // a run of them turns into).
+    namespace
+    {
+        struct WaitStats
+        {
+            std::atomic<uint64_t> objectWaits{ 0 }, objectNs{ 0 };
+            std::atomic<uint64_t> delays{ 0 }, delayAskedNs{ 0 }, delayNs{ 0 };
+            std::atomic<uint64_t> yields{ 0 }, shortSleeps{ 0 }, shortSleepNs{ 0 };
+        };
+        WaitStats s_waitStats;
+
+        // Per guest thread (its log number): time spent waiting, and whether it ran at all in the interval. A thread
+        // that waited little was busy: the loader, if loading is CPU-bound.
+        constexpr uint32_t kThreadsCounted = 64;
+        struct ThreadWaits
+        {
+            std::atomic<uint64_t> ns{ 0 }, waits{ 0 }, sleeps{ 0 };
+        };
+        ThreadWaits s_threadWaits[kThreadsCounted];
+
+        void CountThreadWait(uint64_t ns, bool sleep)
+        {
+            auto* self = GuestThread::Current();
+            if (!self || self->threadId >= kThreadsCounted)
+                return;
+            auto& t = s_threadWaits[self->threadId];
+            t.ns += ns;
+            (sleep ? t.sleeps : t.waits)++;
+        }
+
+        uint64_t NsSince(std::chrono::steady_clock::time_point start)
+        {
+            return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count());
+        }
+    }
+
+    void NoteThreadSleep(uint64_t ns)
+    {
+        CountThreadWait(ns, true);
+    }
+
+    std::string TakeThreadWaitStats(double seconds)
+    {
+        std::string text;
+        for (uint32_t i = 0; i < kThreadsCounted; i++)
+        {
+            auto& t = s_threadWaits[i];
+            const uint64_t waits = t.waits.exchange(0), sleeps = t.sleeps.exchange(0), ns = t.ns.exchange(0);
+            if (!waits && !sleeps)
+                continue;
+            const double busy = std::max(0.0, 100.0 * (1.0 - ns / 1e9 / seconds));
+            if (busy >= 10.0)
+                text += fmt::format(" t{} {:.0f}% ({} waits, {} sleeps);", i, busy, waits, sleeps);
+        }
+        return text.empty() ? " none" : text;
+    }
+
+    std::string TakeWaitStats()
+    {
+        auto& s = s_waitStats;
+        const uint64_t delays = s.delays.exchange(0), asked = s.delayAskedNs.exchange(0), slept = s.delayNs.exchange(0);
+        const uint64_t shortSleeps = s.shortSleeps.exchange(0), shortNs = s.shortSleepNs.exchange(0);
+        const uint64_t objectWaits = s.objectWaits.exchange(0), objectNs = s.objectNs.exchange(0);
+        return fmt::format("{} object waits ({:.0f} ms in all threads), {} timed sleeps ({:.0f} ms asked, {:.0f} ms "
+            "slept), {} Sleep(0) yields, {} short sleeps ({:.0f} ms, {:.0f} us each)",
+            objectWaits, objectNs / 1e6, delays, asked / 1e6, slept / 1e6, s.yields.exchange(0), shortSleeps,
+            shortNs / 1e6, shortSleeps ? shortNs / 1e3 / shortSleeps : 0.0);
+    }
+
+    static uint32_t WaitMultipleImpl(std::span<const ObjectRef> objects, bool waitAll, const int64_t* timeout,
+        bool alertable);
+
     uint32_t WaitMultiple(std::span<const ObjectRef> objects, bool waitAll, const int64_t* timeout, bool alertable)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const uint32_t status = WaitMultipleImpl(objects, waitAll, timeout, alertable);
+        if (!(timeout && *timeout == 0))
+        {
+            const uint64_t ns = NsSince(start);
+            s_waitStats.objectWaits++;
+            s_waitStats.objectNs += ns;
+            CountThreadWait(ns, false);
+        }
+        return status;
+    }
+
+    static uint32_t WaitMultipleImpl(std::span<const ObjectRef> objects, bool waitAll, const int64_t* timeout, bool alertable)
     {
         GuestThread* self = GuestThread::Current();
         const bool infinite = timeout == nullptr;
@@ -615,6 +766,13 @@ namespace dao::kernel
                 return X_STATUS_INVALID_HANDLE;
         }
 
+        // A poll that finds nothing signalled needs no lock: it is ordered before any signal racing with it.
+        if (poll && !alertable)
+        {
+            const auto maybe = [](const ObjectRef& object) { return object->MaybeSignaled(); };
+            if (waitAll ? !std::ranges::all_of(objects, maybe) : std::ranges::none_of(objects, maybe))
+                return X_STATUS_TIMEOUT;
+        }
         auto lock = LockDispatcher();
         // Registered on the objects (and for APCs) from the first block to the
         // return, with the lock held.
@@ -700,9 +858,9 @@ namespace dao::kernel
             registration.Add();
             if (infinite)
             {
-                t_waiter.cv.wait(lock);
+                ThreadWaiter().cv.wait(lock);
             }
-            else if (t_waiter.cv.wait_until(lock, deadline) == std::cv_status::timeout)
+            else if (ThreadWaiter().cv.wait_until(lock, deadline) == std::cv_status::timeout)
             {
                 // Satisfied at the deadline: taken on the next pass.
                 bool satisfied = waitAll;
@@ -720,6 +878,22 @@ namespace dao::kernel
         return WaitMultiple(std::span(&object, 1), false, timeout, alertable);
     }
 
+#ifdef __SWITCH__
+    void ShortSleep(uint32_t microseconds)
+    {
+        // newlib has no clock_nanosleep; libnx's nanosleep is svcSleepThread.
+        timespec ts{ time_t(microseconds / 1000000), long(microseconds % 1000000) * 1000 };
+        nanosleep(&ts, nullptr);
+    }
+#elif !defined(_WIN32)
+    void ShortSleep(uint32_t microseconds)
+    {
+        // The kernel's timer slack (50 us by default) is the resolution here.
+        timespec ts{ time_t(microseconds / 1000000), long(microseconds % 1000000) * 1000 };
+        while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR)
+            ;
+    }
+#else
     void ShortSleep(uint32_t microseconds)
     {
         // On Windows, a high resolution waitable timer: NtDelayExecution, like
@@ -753,6 +927,7 @@ namespace dao::kernel
         else
             SwitchToThread();
     }
+#endif
 
     uint32_t DelayExecution(const int64_t* timeout, bool alertable)
     {
@@ -785,14 +960,37 @@ namespace dao::kernel
             const auto now = std::chrono::steady_clock::now();
             polls = now - lastReturn < kPollGap ? polls + 1 : 0;
             if (polls >= kPollsBeforeSleeping)
+            {
                 ShortSleep(kSpinSleepMicroseconds);
+                const uint64_t ns = NsSince(now);
+                s_waitStats.shortSleeps++;
+                s_waitStats.shortSleepNs += ns;
+                CountThreadWait(ns, true);
+            }
             else
+            {
                 SwitchToThread();
+                s_waitStats.yields++;
+            }
             lastReturn = std::chrono::steady_clock::now();
             return X_STATUS_SUCCESS;
         }
 
         const auto deadline = TimeoutToDeadline(*timeout);
+        const auto delayStart = std::chrono::steady_clock::now();
+        struct CountDelay
+        {
+            std::chrono::steady_clock::time_point start, deadline;
+            ~CountDelay()
+            {
+                s_waitStats.delays++;
+                s_waitStats.delayAskedNs += uint64_t(std::max<int64_t>(0,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - start).count()));
+                const uint64_t ns = NsSince(start);
+                s_waitStats.delayNs += ns;
+                CountThreadWait(ns, true);
+            }
+        } countDelay{ delayStart, deadline };
         if (!alertable)
         {
             std::this_thread::sleep_until(deadline);
@@ -811,7 +1009,7 @@ namespace dao::kernel
             }
             if (self)
                 AddWaiter(*self);
-            const auto status = t_waiter.cv.wait_until(lock, deadline);
+            const auto status = ThreadWaiter().cv.wait_until(lock, deadline);
             if (self)
                 RemoveWaiter(*self);
             if (status == std::cv_status::timeout)

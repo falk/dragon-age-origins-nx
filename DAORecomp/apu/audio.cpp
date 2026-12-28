@@ -14,6 +14,7 @@
 #include "gpu/xenia_host.h"
 #include "kernel/function.h"
 #include "kernel/memory.h"
+#include "kernel/objects.h"
 #include "kernel/thread.h"
 #include "kernel/types.h"
 
@@ -46,8 +47,12 @@ namespace dao::apu
         // Xenia's default X_AUDIO_FLAGS: DolbyDigital | DolbyProLogic.
         constexpr uint32_t kSpeakerConfig = 0x00010001;
 
-        // The worker skips the callback while this many frames wait for the host.
+        // The worker skips the callback while this many frames wait for the host (Switch: more slack for hitches).
+#ifdef __SWITCH__
+        constexpr size_t kWorkerQueueLimit = 12;
+#else
         constexpr size_t kWorkerQueueLimit = 8;
+#endif
         // If nothing consumes the queue, the oldest frames are dropped beyond this.
         constexpr size_t kQueueDropLimit = 16;
 
@@ -134,14 +139,24 @@ namespace dao::apu
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
             using Clock = std::chrono::steady_clock;
-            // If the worker falls this far behind, restart the schedule rather than bursting callbacks.
+            // If the worker falls this far behind, restart the schedule rather than bursting callbacks
+            // (Switch: catch up through short stalls; a full queue still skips the callbacks).
+#ifdef __SWITCH__
+            constexpr auto kMaxLag = std::chrono::milliseconds(100);
+#else
             constexpr auto kMaxLag = std::chrono::milliseconds(20);
+#endif
 
             Clock::time_point origin = Clock::now();
             uint64_t frame = 0;
             for (;;)
             {
+                // Counted as waiting: without it the worker looked ~95% busy in the "Busy threads"
+                // line (the callbacks themselves take a fraction of each 5.3 ms frame).
+                const Clock::time_point before = Clock::now();
                 std::this_thread::sleep_until(origin + FrameOffset(frame));
+                dao::kernel::NoteThreadSleep(
+                    uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count()));
                 RunClientCallbacks();
                 ++frame;
 
@@ -163,7 +178,7 @@ namespace dao::apu
         {
             static std::once_flag s_started;
             std::call_once(s_started, [] {
-                std::thread(RenderWorkerMain).detach();
+                dao::kernel::StartHostThread(RenderWorkerMain);
                 LOGI("XAudio render worker started (48 kHz, 256-sample frames)");
             });
         }

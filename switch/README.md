@@ -1,6 +1,37 @@
 # Switch build
 
-Separate from the desktop CMake project. Outputs go under `build-switch/`.
+Normal Switch builds send diagnostics to stdout and the debugger. Debug and
+Profile builds also write SD logs automatically. Select either with
+`-DCMAKE_BUILD_TYPE=Debug` or `-DCMAKE_BUILD_TYPE=Profile`. For the standalone
+diag Makefile use `make BUILD_TYPE=Debug` or `make BUILD_TYPE=Profile`.
+Override the game’s `userdata/dao.log` with `DAO_SD_LOG=1` or `DAO_SD_LOG=0`
+in `env.txt` or via nxlink. The diag and memtest tools accept the same
+override as their first launch argument.
+
+Separate from the desktop CMake project. Outputs go under `build-switch/` (native) or `out/` (Docker).
+
+## Building with Docker (recommended)
+
+Requires an x86-64 Linux shell (or WSL2) with Docker running Linux containers, internet access for the first image build, and `default.xex` from your own Xbox 360 copy of *Dragon Age: Origins* (EN/IT/ES Disc 1, media ID `186A1115`).
+
+```bash
+mkdir -p assets
+cp /path/to/default.xex assets/default.xex
+bash docker/build.sh
+```
+
+You can also pass a `default.xex` or Xbox 360 `.iso` path directly (`bash docker/build.sh /path/to/game.iso`).
+The finished Release NRO is written to **`out/dragon-age-origins-nx.nro`** (with symbols in `out/dragon-age-origins-nx.elf`). The game file is mounted read-only inside an offline container (`--network none`) and never enters the Docker image.
+
+| Command | Effect |
+|---|---|
+| `bash docker/build.sh` | Release build (LTO on, SD logging off, default 4 jobs). |
+| `JOBS=8 bash docker/build.sh` | Change parallel job count (use `JOBS=2` on low-RAM setups). |
+| `DEBUG=1 bash docker/build.sh` | Debug build (LTO off, frame pointers kept, SD logging on). |
+| `PROFILE=1 bash docker/build.sh` | Profile build (Release + `-g`, frame pointers kept, SD logging on). |
+| `PGO_DIR=/path/to/gcda bash docker/build.sh` | Release PGO + LTO build using merged `.gcda` profile data. |
+
+## Native build
 
 - `diag/`: libnx diagnostic NRO (Makefile).
 - `CMakeLists.txt`: the recompiled game code (`../ppc`) as a static library `DAOGuest`

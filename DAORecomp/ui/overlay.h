@@ -32,10 +32,18 @@ namespace dao::ui
         inline constexpr const char* kTitlePlate = "SaveScreen_I32";
         inline constexpr const char* kBar = "PopupLayer_I18E";
         inline constexpr const char* kDivider = "PopupLayer_IB5";
+#ifdef __SWITCH__
+        // Switch: buttons by position, so the south button reads B, east A, west Y, north X.
+        inline constexpr const char* kButtonA = "XBoxGamepad_RightAction";
+        inline constexpr const char* kButtonB = "XBoxGamepad_BottomAction";
+        inline constexpr const char* kButtonX = "XBoxGamepad_TopAction";
+        inline constexpr const char* kButtonY = "XBoxGamepad_LeftAction";
+#else
         inline constexpr const char* kButtonA = "XBoxGamepad_BottomAction";
         inline constexpr const char* kButtonB = "XBoxGamepad_RightAction";
         inline constexpr const char* kButtonX = "XBoxGamepad_LeftAction";
         inline constexpr const char* kButtonY = "XBoxGamepad_TopAction";
+#endif
         inline constexpr const char* kButtonLB = "XBoxGamepad_LeftBumper";
         inline constexpr const char* kButtonRB = "XBoxGamepad_RightBumper";
         inline constexpr const char* kButtonLT = "XBoxGamepad_LeftTrigger";

@@ -318,6 +318,65 @@ static void FenceWaitStepHook(PPCContext& ctx, uint8_t* base, PPCFunc* original)
 }
 GAME_HOOK(sub_82CC4338, tu6_sub_82D8E218, FenceWaitStepHook)
 
+// The render thread's command loop (sub_8264EDC8, the disc's build): runs the queued commands
+// (sub_8264DFB8) until the quit flag; with none queued it polled the count with no pause, 51% of the
+// render thread's samples on the console. Same steps, and a spin, yield, short sleep when idle.
+PPC_FUNC(sub_829E9018);
+PPC_FUNC(sub_8264DFB8);
+static void CallVirtual(PPCContext& ctx, uint8_t* base, uint32_t slot)
+{
+    dao::kernel::g_memory.FindFunction(PPC_LOAD_U32(PPC_LOAD_U32(ctx.r3.u32) + slot))(ctx, base);
+}
+static void RenderCommandLoopHook(PPCContext& ctx, uint8_t* base, PPCFunc* original)
+{
+    static const bool spin = getenv("DAO_RENDER_LOOP_SPIN") != nullptr;  // A/B: the game's own spin
+    if (spin)
+        return original(ctx, base);
+    const uint32_t self = ctx.r3.u32;
+    const uint32_t frame = ctx.r1.u32 - 112;
+    PPC_STORE_U32(frame, ctx.r1.u32);
+    ctx.r1.u32 = frame;
+    ctx.lr = 0x8264EDDC;
+    sub_829E9018(ctx, base);
+    if (ctx.r3.u32 == PPC_LOAD_U32(0x83211E04))
+    {
+        PPC_STORE_U32(PPC_LOAD_U32(ctx.r13.u32) + 136, PPC_LOAD_U32(PPC_LOAD_U32(0x83211D34) + 180));
+        ctx.r3.u64 = PPC_LOAD_U32(self + 24);
+        ctx.lr = 0x8264EE18;
+        CallVirtual(ctx, base, 40);
+        const uint32_t queue = PPC_LOAD_U32(PPC_LOAD_U32(self + 28) + 16);
+        const uint32_t pending = queue + 0x80010;
+        for (uint32_t idle = 0;; )
+        {
+            std::atomic_signal_fence(std::memory_order_seq_cst);  // the count is written by other threads
+            if (int32_t(PPC_LOAD_U32(pending)) > 0)
+            {
+                idle = 0;
+                ctx.r3.u64 = self;
+                ctx.r4.u64 = queue;
+                ctx.lr = 0x8264EE40;
+                sub_8264DFB8(ctx, base);
+                continue;
+            }
+            if (PPC_LOAD_U8(self + 32))
+                break;  // quitting with nothing queued
+            if (++idle < 64)
+                continue;
+            if (idle < 128)
+                std::this_thread::yield();
+            else
+                dao::kernel::ShortSleep(20);
+        }
+        ctx.r3.u64 = PPC_LOAD_U32(self + 24);
+        ctx.lr = 0x8264EE70;
+        CallVirtual(ctx, base, 44);
+        PPC_STORE_U8(self + 33, 1);
+    }
+    ctx.r3.u64 = 3;
+    ctx.r1.u32 = frame + 112;
+}
+GAME_HOOK_ONE(sub_8264EDC8, RenderCommandLoopHook)
+
 // D3D's swap interrupt handler (runs when the GPU reaches a swap). Its argument
 // packs the front buffer address (high bits), the presentation interval (bits
 // 8-11) and the immediate-present threshold (low byte); the flip is queued for
@@ -434,7 +493,14 @@ static void SceneTilesHook(PPCContext& ctx, uint8_t* base, PPCFunc* original)
     if (ctx.r3.s32 != 2)
         return;
     const uint32_t rects = kSceneTileRects.Get();
-    if (dao::gpu::XeniaActive() && dao::gpu::XeniaWantsSingleSampleScene())
+#ifdef __SWITCH__
+    // deko3d draws into its own targets, not the 10 MB of EDRAM: one tile, single-sampled (the
+    // second tile and 2xMSAA would only cost GPU time).
+    const bool singleTile = dao::gpu::XeniaWantsSingleSampleScene();
+#else
+    const bool singleTile = dao::gpu::XeniaActive() && dao::gpu::XeniaWantsSingleSampleScene();
+#endif
+    if (singleTile)
     {
         PPC_STORE_U32(kSceneMsaaType.Get(), 0);
         PPC_STORE_U32(rects + 12, 720); // the first tile covers the screen

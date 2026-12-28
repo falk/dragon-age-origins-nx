@@ -25,11 +25,15 @@ namespace dao::kernel
         base = sw::Init();
         if (!base)
             return false;
-        // Kernel data, the image and the function table are committed here (zero-filled).
+        // Kernel data, the image, the function table and the MMIO windows are committed here
+        // (zero-filled). The MMIO windows (GPU registers at 0x7FC80000, gpu/command_processor.h;
+        // the APU's at 0x7FEA0000, which the guest's XAudio code touches) are plain memory
+        // above the 64 KB heap, which Windows commits as part of 0x00000000-0x9FFFFFFF.
         const DaoBuildInfo& build = g_build.info;
         const uint64_t tableEnd = uint64_t(build.imageBase) + build.imageSize + uint64_t(build.codeSize) * 2;
         if (!sw::Commit(0x80000000, kKernelHeapBase - 0x80000000)
-            || !sw::Commit(build.imageBase, uint32_t(tableEnd - build.imageBase)))
+            || !sw::Commit(build.imageBase, uint32_t(tableEnd - build.imageBase))
+            || !sw::Commit(0x7FC00000, 0x400000))
         {
             LOGE("Failed to commit the guest image and function table (result {:X})", sw::GetStats().lastResult);
             sw::Shutdown();

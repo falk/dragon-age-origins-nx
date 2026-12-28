@@ -230,6 +230,30 @@ namespace dao::ui
             return out;
         }
 
+        // Writes a generated file to userdata/generated and serves it at its override path.
+        bool ServeGenerated(std::string_view name, std::span<const uint8_t> bytes, std::string_view menu,
+            std::string_view addition)
+        {
+            // Rewritten only when it changes (a new game version, mod or script).
+            const fs::path path = kernel::VfsUserRoot() / "generated" / "packages" / "core" / "override" / FromUtf8(name);
+            std::error_code ec;
+            const uint64_t existingSize = fs::file_size(path, ec);
+            const auto existing = !ec && existingSize == bytes.size()
+                                      ? ReadFileBytes(path, 0, uint32_t(existingSize))
+                                      : std::nullopt;
+            if (!existing || !std::ranges::equal(*existing, bytes))
+            {
+                fs::create_directories(path.parent_path(), ec);
+                if (!WriteFileAtomically(path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
+                {
+                    LOGW("{}: can't write {}; no {}", menu, Utf8(path), addition);
+                    return false;
+                }
+            }
+            kernel::VfsAddFile(OverridePath(name), path);
+            return true;
+        }
+
         // Writes the patched movie to userdata/generated and serves it at the
         // movie's override path. False (the menu stays the game's) if it can't
         // be patched.
@@ -253,29 +277,28 @@ namespace dao::ui
                     patch.addition);
                 return false;
             }
-
-            // Rewritten only when it changes (a new game version, mod or script).
-            const fs::path path =
-                kernel::VfsUserRoot() / "generated" / "packages" / "core" / "override" / FromUtf8(patch.movie);
-            std::error_code ec;
-            const uint64_t existingSize = fs::file_size(path, ec);
-            const auto existing = !ec && existingSize == patched->size()
-                                      ? ReadFileBytes(path, 0, uint32_t(existingSize))
-                                      : std::nullopt;
-            if (!existing || *existing != *patched)
-            {
-                fs::create_directories(path.parent_path(), ec);
-                if (!WriteFileAtomically(path,
-                        std::string_view(reinterpret_cast<const char*>(patched->data()), patched->size())))
-                {
-                    LOGW("{}: can't write {}; no {}", patch.menu, Utf8(path), patch.addition);
-                    return false;
-                }
-            }
-            kernel::VfsAddFile(OverridePath(patch.movie), path);
+            if (!ServeGenerated(patch.movie, *patched, patch.menu, patch.addition))
+                return false;
             LOGI("{}: {} added ({} from {})", patch.menu, patch.addition, patch.movie, source);
             return true;
         }
+
+#ifdef __SWITCH__
+        // The value of attribute `name` in the element [begin, end) of `xml`: its position and length.
+        std::optional<std::pair<size_t, size_t>> FindAttribute(const std::string& xml, size_t begin, size_t end,
+            std::string_view name)
+        {
+            const std::string key = std::string(" ").append(name).append("=\"");
+            const size_t at = xml.find(key, begin);
+            if (at == std::string::npos || at >= end)
+                return std::nullopt;
+            const size_t value = at + key.size();
+            const size_t close = xml.find('"', value);
+            if (close == std::string::npos || close >= end)
+                return std::nullopt;
+            return std::pair{ value, close - value };
+        }
+#endif
     }
 
     bool InstallOptionsMovie()
@@ -287,4 +310,69 @@ namespace dao::ui
     {
         return InstallMovie(kPauseMenu);
     }
+
+#ifdef __SWITCH__
+    bool InstallSwitchButtonArt()
+    {
+        constexpr std::string_view kAtlas = "atl_shared_dxt5_dat.xml";
+        constexpr std::string_view kWhat = "Switch button letters";
+        std::string source;
+        const auto bytes = ReadMovie(kAtlas, source);
+        if (!bytes)
+        {
+            LOGW("Button prompts: can't read {}; no {}", kAtlas, kWhat);
+            return false;
+        }
+        std::string xml(bytes->begin(), bytes->end());
+
+        // Each face button's picture where its partner's was: the letters at the console's places.
+        constexpr std::pair<std::string_view, std::string_view> kSwaps[] = {
+            { "XBoxGamepad_LeftAction.dds", "XBoxGamepad_TopAction.dds" },
+            { "XBoxGamepad_BottomAction.dds", "XBoxGamepad_RightAction.dds" },
+        };
+        struct Replacement
+        {
+            size_t at, size;
+            std::string value;
+        };
+        std::vector<Replacement> replacements;
+        const auto element = [&](std::string_view image) -> std::optional<std::pair<size_t, size_t>> {
+            const size_t at = xml.find(std::string("Name=\"").append(image).append("\""));
+            if (at == std::string::npos)
+                return std::nullopt;
+            const size_t end = xml.find("/>", at);
+            return end == std::string::npos ? std::nullopt : std::optional(std::pair{ at, end });
+        };
+        for (const auto& [a, b] : kSwaps)
+        {
+            const auto first = element(a), second = element(b);
+            if (!first || !second)
+            {
+                LOGW("Button prompts: {} or {} not in {} from {}; no {}", a, b, kAtlas, source, kWhat);
+                return false;
+            }
+            for (const std::string_view attribute : { "OffsetAndScale", "OffsetAndScale_V2" })
+            {
+                const auto x = FindAttribute(xml, first->first, first->second, attribute);
+                const auto y = FindAttribute(xml, second->first, second->second, attribute);
+                if (!x || !y)
+                {
+                    LOGW("Button prompts: no {} for {} in {}; no {}", attribute, a, source, kWhat);
+                    return false;
+                }
+                replacements.push_back({ x->first, x->second, xml.substr(y->first, y->second) });
+                replacements.push_back({ y->first, y->second, xml.substr(x->first, x->second) });
+            }
+        }
+        std::ranges::sort(replacements, std::greater{}, &Replacement::at);
+        for (const Replacement& r : replacements)
+            xml.replace(r.at, r.size, r.value);
+
+        if (!ServeGenerated(kAtlas, std::span(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()),
+                "Button prompts", kWhat))
+            return false;
+        LOGI("Button prompts: {} ({} from {})", kWhat, kAtlas, source);
+        return true;
+    }
+#endif
 }

@@ -5,6 +5,8 @@
 
 #include "text.h"
 
+namespace fs = std::filesystem;
+
 namespace dao
 {
     bool IsBadNameChar(char c)
@@ -37,16 +39,31 @@ namespace dao
 
     bool IsPlainFolder(const std::filesystem::path& path)
     {
+#ifdef _WIN32
         const DWORD attributes = GetFileAttributesW(path.c_str());
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
             !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+        std::error_code ec;
+        return fs::is_directory(path, ec) && !fs::is_symlink(path, ec);
+#endif
+    }
+
+    void ReplaceFile(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec)
+    {
+        std::filesystem::rename(from, to, ec);
+#ifdef __SWITCH__
+        std::error_code removed;
+        if (ec && std::filesystem::is_regular_file(to, removed) && std::filesystem::remove(to, removed))
+            std::filesystem::rename(from, to, ec);
+#endif
     }
 
     bool WriteFileAtomically(const std::filesystem::path& path, std::string_view data)
     {
         // (Of this thread: two writing the same file don't share one.)
         const std::filesystem::path part = std::filesystem::path(path).concat(
-            L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId()) + L".part");
+            "." + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId()) + ".part");
         bool written = false;
         {
             std::ofstream out(part, std::ios::binary | std::ios::trunc);
@@ -54,7 +71,7 @@ namespace dao
         }
         std::error_code ec;
         if (written)
-            std::filesystem::rename(part, path, ec);
+            ReplaceFile(part, path, ec);
         if (!written || ec)
         {
             std::filesystem::remove(part, ec);

@@ -3,21 +3,36 @@
 #include "kernel/thread.h"
 #endif
 
+#ifdef __SWITCH__
+void SwitchDebugOutput(const char* text, size_t length);   // switch/boot/platform_switch.cpp
+#endif
+
 namespace dao::log
 {
     static std::mutex s_mutex;
     static FILE* s_file;
-    static bool s_trace = getenv("DAO_TRACE") != nullptr;
+    static std::atomic<bool> s_trace = getenv("DAO_TRACE") != nullptr;
     static const auto s_start = std::chrono::steady_clock::now();
 
     void Init(const std::filesystem::path& path)
     {
-        s_file = _wfopen(path.c_str(), L"w");
+        // An empty path keeps stdout and the platform debug channel only.
+        s_file = path.empty() ? nullptr : _wfopen(path.c_str(), L"w");
+        // DAO_TRACE_AFTER=<seconds>: import tracing from that moment on (a whole run's trace
+        // is too much on a phone, and shifts the timing it is meant to show).
+        if (const char* after = getenv("DAO_TRACE_AFTER"))
+        {
+            const int seconds = std::max(1, atoi(after));
+            std::thread([seconds] {
+                std::this_thread::sleep_for(std::chrono::seconds(seconds));
+                s_trace.store(true, std::memory_order_relaxed);
+            }).detach();
+        }
     }
 
     bool TraceEnabled()
     {
-        return s_trace;
+        return s_trace.load(std::memory_order_relaxed);
     }
 
     void Write(Level level, std::string_view message)
@@ -33,6 +48,10 @@ namespace dao::log
         const auto line = fmt::format("[{:9.3f}] {} {:>3} | {}\n", t, prefixes[int(level)], threadId, message);
 
         std::lock_guard lock(s_mutex);
+#ifdef __SWITCH__
+        // Horizon's debug output: Ryubing's log and an attached debugger read it.
+        ::SwitchDebugOutput(line.data(), line.size() - 1);
+#endif
         fputs(line.c_str(), stdout);
         fflush(stdout);
         if (s_file)

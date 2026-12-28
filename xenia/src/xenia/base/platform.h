@@ -34,6 +34,10 @@
 #elif defined(__ANDROID__)
 #define XE_PLATFORM_ANDROID 1
 #define XE_PLATFORM_LINUX 1
+#elif defined(__SWITCH__)
+// Horizon (devkitA64 newlib): as rexglue-sdk-nx does, LINUX too, for the POSIX paths.
+#define XE_PLATFORM_SWITCH 1
+#define XE_PLATFORM_LINUX 1
 #elif defined(__gnu_linux__)
 #define XE_PLATFORM_GNU_LINUX 1
 #define XE_PLATFORM_LINUX 1

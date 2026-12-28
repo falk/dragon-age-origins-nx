@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "input/input.h"
+#include "ui/cheats.h"
 
 #include <cmath>
 #include <fstream>
@@ -205,8 +206,68 @@ namespace dao::input
             LOGI("Input script: {} statements", s_script.size());
         }
 
+        // DAO_INPUT_LIVE=<file>: presses appended to the file while the game runs, one per line,
+        // "<BUTTONS> [hold]" (as in the script), each pressed when it is read, or "SCRIPT <name> [value]". For driving a test run
+        // step by step (look at the screen, then decide the next press). Input thread only.
+        std::string s_livePath;
+        std::streamoff s_liveRead = 0;
+        double s_liveChecked = -1;
+
+        void ReadLive(double now)
+        {
+            if (s_livePath.empty() || now - s_liveChecked < 0.25)
+                return;
+            s_liveChecked = now;
+            std::ifstream file(s_livePath);
+            if (!file)
+                return;
+            file.seekg(0, std::ios::end);
+            const std::streamoff size = file.tellg();
+            if (size < s_liveRead)
+                s_liveRead = 0; // truncated: start over
+            if (size == s_liveRead)
+                return;
+            file.seekg(s_liveRead);
+            std::string text(size_t(size - s_liveRead), '\0');
+            file.read(text.data(), std::streamsize(text.size()));
+            const size_t complete = text.rfind('\n');
+            if (complete == std::string::npos)
+                return; // a line still being written
+            s_liveRead += std::streamoff(complete + 1);
+            std::istringstream lines(text.substr(0, complete));
+            double start = now;
+            for (std::string line; std::getline(lines, line);)
+            {
+                std::istringstream words(line);
+                std::string buttons;
+                if (!(words >> buttons))
+                    continue;
+                if (buttons == "SCRIPT")
+                {
+                    // "SCRIPT <name> [value]": run a game script (a designer zz_ debug script, say)
+                    // the next time the game is in explore or combat mode.
+                    std::string name, value;
+                    words >> name >> value;
+                    if (!name.empty())
+                        dao::ui::cheats::RunWithoutMenu(name, value);
+                    continue;
+                }
+                ScriptEvent event;
+                event.buttons = ParseButtons(buttons);
+                if (double hold; words >> hold)
+                    event.hold = hold;
+                // Lines read together follow each other, with a short gap.
+                event.time = start;
+                event.until = start + event.hold;
+                start += event.hold + 0.3;
+                s_script.push_back(event);
+                LOGI("Input live: {} for {:.2f} s at {:.1f} s", buttons, event.hold, event.time);
+            }
+        }
+
         uint32_t ScriptButtons(double now)
         {
+            ReadLive(now);
             uint32_t result = 0;
             for (const auto& event : s_script)
             {
@@ -392,6 +453,13 @@ namespace dao::input
         s_start = std::chrono::steady_clock::now();
         if (const char* script = getenv("DAO_INPUT_SCRIPT"))
             LoadScript(script);
+        if (const char* live = getenv("DAO_INPUT_LIVE"))
+        {
+            s_livePath = live;
+            // Only what is appended after the start.
+            if (std::ifstream file(s_livePath, std::ios::ate); file)
+                s_liveRead = file.tellg();
+        }
         std::thread(InputThread).detach();
     }
 

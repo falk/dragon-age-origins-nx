@@ -1,8 +1,25 @@
 #include "stdafx.h"
+#include <csetjmp>
 #include <fstream>
 #include "thread.h"
 #include "text.h"
 #include "memory.h"
+
+#if !defined(_WIN32) && !defined(__SWITCH__)
+#include <link.h>
+#include <cerrno>
+#include <semaphore.h>
+#include <csignal>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <time.h>
+#include <unwind.h>
+#endif
+
+#ifdef __SWITCH__
+// switch/boot/platform_switch.cpp: time-sliced priority and a preferred core.
+void SwitchScheduleGuestThread(uint32_t affinity, uint32_t threadId);
+#endif
 
 namespace dao::kernel
 {
@@ -40,8 +57,13 @@ namespace dao::kernel
             context->~PPCContext();
             _aligned_free(context);
         }
+#ifdef _WIN32
         if (hostHandle)
             ::CloseHandle(hostHandle);
+#else
+        if (hostHandle)
+            pthread_detach(reinterpret_cast<pthread_t>(hostHandle));
+#endif
         // kthread is guestObject (freed by ~KernelObject).
     }
 
@@ -172,12 +194,18 @@ namespace dao::kernel
             thread->lastImport = name;
             thread->lastImportLr = uint32_t(ctx.lr);
             thread->lastImportR3 = ctx.r3.u32;
+            thread->lastImportR1 = ctx.r1.u32;
         }
     }
 
     // Fills `offsets` with up to `count` return addresses from `context`; returns
     // how many. No C++ objects here: the unwinding is guarded with SEH (a
     // corrupted stack can fault).
+#ifndef _WIN32
+    // No host stack walking yet on POSIX (the tombstone has the crash's; samples
+    // would need a signal-based unwinder).
+    static int UnwindOffsets(CONTEXT&, uint64_t*, int) { return 0; }
+#else
     static int UnwindOffsets(CONTEXT& context, uint64_t* offsets, int count)
     {
         const auto exeBase = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
@@ -202,6 +230,7 @@ namespace dao::kernel
         }
         return n;
     }
+#endif
 
     static constexpr int kMaxStackDepth = 64;
 
@@ -219,6 +248,100 @@ namespace dao::kernel
         return FormatOffsets(offsets, UnwindOffsets(context, offsets, std::min(count, kMaxStackDepth)));
     }
 
+#ifdef __SWITCH__
+    // Horizon has no signals to interrupt another thread with.
+    std::string SampleHostStack(uint32_t, int)
+    {
+        return "?";
+    }
+#elif !defined(_WIN32)
+    // POSIX: the thread is interrupted with a signal and walks its own stack with the
+    // unwinder; offsets are from the executable's load address, for llvm-symbolizer against
+    // the unstripped file.
+    namespace
+    {
+        struct SampleState
+        {
+            uintptr_t pcs[kMaxStackDepth];
+            int count = 0;
+            int max = 0;
+        };
+        // The handler takes the request with an exchange; a timed-out caller that finds it taken waits for the post.
+        std::atomic<SampleState*> g_sample{ nullptr };
+        sem_t g_sampleDone;
+        std::mutex g_sampleMutex;
+
+        _Unwind_Reason_Code SampleTrace(_Unwind_Context* context, void* arg)
+        {
+            auto* state = static_cast<SampleState*>(arg);
+            if (state->count < state->max)
+                state->pcs[state->count++] = uintptr_t(_Unwind_GetIP(context));
+            return state->count < state->max ? _URC_NO_REASON : _URC_END_OF_STACK;
+        }
+
+        void SampleHandler(int, siginfo_t*, void*)
+        {
+            SampleState* state = g_sample.exchange(nullptr);
+            if (!state)
+                return;  // not ours, or the caller gave up first
+            _Unwind_Backtrace(SampleTrace, state);
+            sem_post(&g_sampleDone);
+        }
+
+        uintptr_t ExeLoadBase()
+        {
+            static const uintptr_t base = [] {
+                uintptr_t b = 0;
+                dl_iterate_phdr([](dl_phdr_info* info, size_t, void* out) {
+                    *static_cast<uintptr_t*>(out) = uintptr_t(info->dlpi_addr);
+                    return 1;
+                }, &b);
+                return b;
+            }();
+            return base;
+        }
+    }
+
+    std::string SampleHostStack(uint32_t hostThreadId, int count)
+    {
+        std::lock_guard lock(g_sampleMutex);
+        static const bool ready = [] {
+            sem_init(&g_sampleDone, 0, 0);
+            struct sigaction sa{};
+            sa.sa_sigaction = SampleHandler;
+            sa.sa_flags = SA_SIGINFO | SA_RESTART;
+            sigemptyset(&sa.sa_mask);
+            return sigaction(SIGUSR1, &sa, nullptr) == 0;
+        }();
+        if (!ready)
+            return "?";
+        SampleState state;
+        state.max = std::min(count, kMaxStackDepth);
+        g_sample.store(&state);
+        if (syscall(SYS_tgkill, getpid(), hostThreadId, SIGUSR1) != 0)
+        {
+            g_sample.store(nullptr);
+            return "?";
+        }
+        timespec deadline{};
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_nsec += 200000000;
+        if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+        if (sem_timedwait(&g_sampleDone, &deadline) != 0)
+        {
+            if (g_sample.exchange(nullptr))
+                return "?";  // the handler never ran
+            // It is unwinding into state right now: let it finish before state goes away.
+            while (sem_wait(&g_sampleDone) != 0 && errno == EINTR)
+                ;
+        }
+        std::string out;
+        const uintptr_t base = ExeLoadBase();
+        for (int i = 0; i < state.count; i++)
+            out += fmt::format(" {:X}", state.pcs[i] - base);
+        return out;
+    }
+#else
     std::string SampleHostStack(uint32_t hostThreadId, int count)
     {
         HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, hostThreadId);
@@ -239,6 +362,7 @@ namespace dao::kernel
         ::CloseHandle(handle);
         return FormatOffsets(offsets, n);
     }
+#endif
 
     void DumpThreads()
     {
@@ -248,6 +372,22 @@ namespace dao::kernel
                 t.lastImport ? t.lastImport : "-", t.lastImportR3, t.lastImportLr, t.terminated ? " [exited]" : "");
             if (!t.terminated && t.hostThreadId)
                 LOGI("    host stack:{}", SampleHostStack(t.hostThreadId, 12));
+            // The guest's back chain from the last import: 0(sp) is the caller's frame, whose
+            // -8 holds the return address (__savegprlr). Leaf frames save none.
+            if (!t.terminated && t.lastImportR1 >= t.stackLimit && t.lastImportR1 < t.stackBase)
+            {
+                std::string chain;
+                uint32_t sp = t.lastImportR1;
+                for (int i = 0; i < 12; i++)
+                {
+                    const uint32_t back = *g_memory.Translate<u32>(sp);
+                    if (back <= sp || back >= t.stackBase)
+                        break;
+                    chain += fmt::format(" {:08X}", uint32_t(*g_memory.Translate<u32>(back - 8)));
+                    sp = back;
+                }
+                LOGI("    guest stack:{}", chain);
+            }
         });
     }
 
@@ -290,6 +430,9 @@ namespace dao::kernel
     {
         t_current = this;
         t_context = context;
+#ifdef __SWITCH__
+        ::SwitchScheduleGuestThread(affinity, threadId);
+#endif
 
         {
             const std::string name = params.name ? std::string(params.name)
@@ -309,6 +452,20 @@ namespace dao::kernel
             params.startContext, stackLimit, stackBase);
 
         uint32_t code = 0;
+#ifdef __SWITCH__
+        std::jmp_buf exitTarget;
+        exitJump = &exitTarget;
+        if (setjmp(exitTarget) == 0)
+        {
+            if (params.xapiStartup)
+                code = uint32_t(CallGuest(params.xapiStartup, { params.startAddress, params.startContext }));
+            else
+                code = uint32_t(CallGuest(params.startAddress, { params.startContext }));
+        }
+        else
+            code = pendingExitCode;
+        exitJump = nullptr;
+#else
         try
         {
             if (params.xapiStartup)
@@ -320,6 +477,7 @@ namespace dao::kernel
         {
             code = e.exitCode;
         }
+#endif
 
         LOGI("Thread {} exited with {:#x}", threadId, code);
         {
@@ -350,6 +508,7 @@ namespace dao::kernel
         {
             struct Start { std::shared_ptr<GuestThread> thread; };
             auto* start = new Start{ thread };
+#ifdef _WIN32
             DWORD hostId = 0;
             thread->hostHandle = ::CreateThread(nullptr, kHostStackSize, [](void* p) -> DWORD {
                 std::unique_ptr<Start> start(static_cast<Start*>(p));
@@ -365,6 +524,30 @@ namespace dao::kernel
                 return nullptr;
             }
             thread->hostThreadId = hostId;
+#else
+            // The recompiled code nests as deeply as the guest did: a big host stack.
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, kHostStackSize);
+            pthread_t handle{};
+            const int error = pthread_create(&handle, &attr, [](void* p) -> void* {
+                std::unique_ptr<Start> start(static_cast<Start*>(p));
+                auto self = start->thread;
+                self->hostThreadId = GetCurrentThreadId();
+                self->Run();
+                Unregister(self.get());
+                return nullptr;
+            }, start);
+            pthread_attr_destroy(&attr);
+            if (error != 0)
+            {
+                LOGE("pthread_create failed ({})", error);
+                delete start;
+                Unregister(thread.get());
+                return nullptr;
+            }
+            thread->hostHandle = reinterpret_cast<HANDLE>(handle);
+#endif
         }
         return thread;
     }
@@ -459,6 +642,13 @@ namespace dao::kernel
 
     void GuestThread::Exit(uint32_t exitCode)
     {
+#ifdef __SWITCH__
+        if (t_current && t_current->exitJump)
+        {
+            t_current->pendingExitCode = exitCode;
+            std::longjmp(*static_cast<std::jmp_buf*>(t_current->exitJump), 1);
+        }
+#endif
         throw ThreadExitException{ exitCode };
     }
 
@@ -473,6 +663,28 @@ namespace dao::kernel
     }
 
     // ------------------------------------------------------------- calls
+
+    void StartHostThread(void (*body)())
+    {
+#ifdef _WIN32
+        std::thread(body).detach();
+#else
+        // libnx's default thread stack is small; a guest callback's frames (registers as locals in
+        // the Switch build) overflow it.
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, kHostStackSize);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_t handle{};
+        const int error = pthread_create(&handle, &attr, [](void* p) -> void* {
+            reinterpret_cast<void (*)()>(p)();
+            return nullptr;
+        }, reinterpret_cast<void*>(body));
+        pthread_attr_destroy(&attr);
+        if (error != 0)
+            LOGE("pthread_create failed ({})", error);
+#endif
+    }
 
     uint64_t CallGuest(uint32_t function, std::initializer_list<uint64_t> args,
         std::initializer_list<double> floatArgs)

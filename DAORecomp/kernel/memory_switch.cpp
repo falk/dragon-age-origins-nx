@@ -62,7 +62,7 @@ namespace dao::kernel::sw
             nx::Reservation reservation;
             std::vector<Segment> segments;
             std::unique_ptr<std::atomic<uint8_t>[]> present;   // virtual chunks then physical chunks
-            std::unique_ptr<std::atomic<uint8_t>[]> viewMask;  // physical chunk -> views mapped (bit 0 A, 1 C, 2 E)
+            std::unique_ptr<std::atomic<uint8_t>[]> viewMask;  // physical chunk -> views mapped (bit 0 A, 1 C, 2 E), kBacked
             size_t physSegment[kPhysicalChunks] = {};
             Stats stats{};
             bool lazyViews = false;
@@ -71,6 +71,8 @@ namespace dao::kernel::sw
         State s;
 
         std::atomic<uint8_t>& Present(size_t index) { return s.present[index]; }
+
+        constexpr uint8_t kBacked = 1u << 3;  // viewMask: the physical chunk has its backing
 
         void UnmapSegment(Segment& seg)
         {
@@ -105,15 +107,18 @@ namespace dao::kernel::sw
             const uint64_t length = uint64_t(count) * kVirtualChunk;
             s.segments.emplace_back();
             Segment& seg = s.segments.back();
-            if (!nx::AllocBacking(seg.backing, length, (guest & 0x1FFFFF) == 0 && length >= 0x200000, s.stats.lastResult)
-                || !MapInto(seg, guest, 0, length))
+            if (!nx::AllocBacking(seg.backing, length, (guest & 0x1FFFFF) == 0 && length >= 0x200000, s.stats.lastResult))
             {
-                if (seg.backing.alias)
-                    UnmapSegment(seg);
                 s.segments.pop_back();
                 return false;
             }
             s.stats.backingBytes += length;
+            if (!MapInto(seg, guest, 0, length))
+            {
+                UnmapSegment(seg);
+                s.segments.pop_back();
+                return false;
+            }
             s.stats.segments++;
             for (size_t i = first; i < first + count; i++)
                 Present(i).store(1, std::memory_order_release);
@@ -124,6 +129,8 @@ namespace dao::kernel::sw
         // Backing only (CommitPhysical maps the views, or FaultIn on first touch when lazy).
         bool CommitPhysicalChunk(size_t chunk)
         {
+            if (s.viewMask[chunk].load() & kBacked)
+                return true;
             s.segments.emplace_back();
             Segment& seg = s.segments.back();
             if (!nx::AllocBacking(seg.backing, kPhysicalChunk, true, s.stats.lastResult))
@@ -135,23 +142,23 @@ namespace dao::kernel::sw
             s.stats.backingBytes += kPhysicalChunk;
             s.stats.physicalBackingBytes += kPhysicalChunk;
             s.stats.segments++;
-            Present(kVirtualChunks + chunk).store(1, std::memory_order_release);
+            s.viewMask[chunk].fetch_or(kBacked);
             s.stats.physicalChunks++;
             return true;
         }
 
         bool MapPhysicalView(size_t chunk, unsigned view);
 
-        // Backing and, unless the views are lazy, all three views.
+        // Backing and, unless the views are lazy, all three views; present (the lock-free check) only then.
         bool CommitPhysical(size_t chunk)
         {
             if (!CommitPhysicalChunk(chunk))
                 return false;
-            if (s.lazyViews)
-                return true;
-            for (unsigned view = 0; view < 3; view++)
-                if (!MapPhysicalView(chunk, view))
-                    return false;
+            if (!s.lazyViews)
+                for (unsigned view = 0; view < 3; view++)
+                    if (!(s.viewMask[chunk].load() & (1u << view)) && !MapPhysicalView(chunk, view))
+                        return false;
+            Present(kVirtualChunks + chunk).store(1, std::memory_order_release);
             return true;
         }
 
@@ -296,7 +303,7 @@ namespace dao::kernel::sw
         const size_t chunk = size_t(p / kPhysicalChunk);
         if (chunk >= kPhysicalChunks)
             return false;   // E view past the end of physical memory
-        if (!Present(kVirtualChunks + chunk).load(std::memory_order_relaxed) && !CommitPhysicalChunk(chunk))
+        if (!CommitPhysicalChunk(chunk))
             return false;
         s.stats.faultMaps++;
         if (s.viewMask[chunk].load() & (1u << view))

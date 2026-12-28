@@ -31,6 +31,8 @@ namespace dao::kernel
 
     // Resolves a guest path to a host path; nullopt if no device matches.
     std::optional<std::filesystem::path> VfsResolve(std::string_view guestPath);
+    // Drops the cached directory listings of the case-insensitive lookup (after a create or rename).
+    void VfsForgetListings();
     // Every host directory a guest directory is made of (existing overlays first,
     // then the device's own path), for merged directory listings.
     std::vector<std::filesystem::path> VfsResolveAll(std::string_view guestPath);

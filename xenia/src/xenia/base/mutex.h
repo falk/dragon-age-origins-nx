@@ -20,7 +20,12 @@
 #endif
 #include "memory.h"
 #define XE_ENABLE_FAST_WIN32_MUTEX 1
+// Switch: no futex syscall, so std::recursive_mutex (newlib's, on libnx's mutexes).
+#if XE_PLATFORM_SWITCH == 1
+#define XE_ENABLE_FAST_LINUX_MUTEX 0
+#else
 #define XE_ENABLE_FAST_LINUX_MUTEX 1
+#endif
 namespace xe {
 
 #if XE_PLATFORM_WIN32 == 1 && XE_ENABLE_FAST_WIN32_MUTEX == 1

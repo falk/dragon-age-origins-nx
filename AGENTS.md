@@ -30,8 +30,8 @@ then the relevant phase in `docs/switch-port-plan.md`. Donor notes:
 `docs/switch-donors/`. Update the status file at the end of a session.
 
 License: this repo is MIT. Copy only from MIT/BSD sources and keep their notices.
-Never copy or closely paraphrase GPL-3.0 code: `references/ds2-nx/deadspace2/src/`
-and all of `references/xbox360-nx` are reading material only.
+Never copy or closely paraphrase GPL-3.0 code: `references/ds2-nx/deadspace2/src/`,
+all of `references/xbox360-nx` and all of `references/sa2-nx` are reading material only.
 
 Commands (fill in as they become real):
 
@@ -39,10 +39,16 @@ Commands (fill in as they become real):
   (`DEVKITPRO=/opt/devkitpro`) -> `build-switch/diag/dao-diag.nro`
 - Run under Ryubing: `switch/run-ryubing.sh <nro> <log> [marker] [seconds]`, then
   `rg` the log for the guest's `OutputDebugString` lines
-- Game build (guest library + probe NRO, ~5.5 min cold): `export DEVKITPRO=/opt/devkitpro;
+- Game build (guest library + probe NRO, ~6-7 min cold, seconds from ccache): `export DEVKITPRO=/opt/devkitpro;
   cmake -S switch -B build-switch/game -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake;
   cmake --build build-switch/game > build-switch/logs/game-build.log 2>&1` ->
-  `build-switch/game/dao-probe.nro` (see `switch/README.md`)
+  `build-switch/game/dao-probe.nro` (see `switch/README.md`). A regenerated `ppc_switch`
+  needs `switch/loop_barriers.py ppc_switch` (recomp-switch.sh runs it) or CMake stops.
+- Headless boot NRO: `cmake --build build-switch/game --target dao-boot_nro` ->
+  `build-switch/game/dao-boot.nro`; under Ryubing the SD is `~/.config/Ryujinx/sdcard`
+  (`switch/dao/{game,userdata}`, `switch/dao/env.txt`), the guest log `userdata/dao.log`
+- uam (the console's shader compiler) with our fixes: `switch/uam/build-uam.sh` ->
+  `build-switch/deps/uam/build-switch/libuam.a` (needs mako+meson: a venv in `build-switch/venv-uam`)
 - Stage to SD: TBD
 - Run on hardware (Switch Lite 10.0.0.119, hbmenu netloader via Y; once per host
   `sudo switch/open-nxlink-port.sh`): `nxlink -a 10.0.0.119 -s <nro> > build-switch/logs/hw-<name>.log`.

@@ -55,6 +55,12 @@ namespace dao::kernel
         int32_t suspendCount = 0;
         bool terminated = false;
         uint32_t exitCode = 0;
+#ifdef __SWITCH__
+        // Exit() jumps back into Run() instead of throwing: Ryubing can't run libgcc's
+        // unwinder, and nothing between the two holds a lock or needs a destructor.
+        void* exitJump = nullptr;
+        uint32_t pendingExitCode = 0;
+#endif
         std::deque<Apc> apcQueue;
 
         int32_t basePriority = 0;
@@ -63,6 +69,7 @@ namespace dao::kernel
         // Debugging: the most recent import this thread called.
         const char* lastImport = nullptr;
         uint32_t lastImportLr = 0;
+        uint32_t lastImportR1 = 0;
         uint32_t lastImportR3 = 0;
 
         bool IsWaitable() const override { return true; }
@@ -115,6 +122,10 @@ namespace dao::kernel
 
     // Calls a guest function on the current thread. Integer/pointer args go in r3..r10,
     // floating-point ones in f1..f13.
+    // Starts a detached host thread that will call guest code (AttachHostThread): it gets the
+    // guest threads' big host stack, since the recompiled code nests as deeply as the guest did.
+    void StartHostThread(void (*body)());
+
     uint64_t CallGuest(uint32_t function, std::initializer_list<uint64_t> args = {},
         std::initializer_list<double> floatArgs = {});
 

@@ -407,7 +407,7 @@ namespace
     }
 }
 
-int main(int, char**)
+int main(int argc, char** argv)
 {
     consoleInit(nullptr);
     // On screen before the network: nxlinkStdio blocks until the PC answers or the connect
@@ -422,7 +422,10 @@ int main(int, char**)
         inet_pton(AF_INET, DAO_NXLINK_HOST, &__nxlink_host);
 #endif
     const int nxlink = net ? nxlinkStdio() : -1;
-    g_log = fopen("sdmc:/switch/dao-memtest.log", "w");
+    const bool sdLog = argc > 1 && strncmp(argv[1], "DAO_SD_LOG=", 11) == 0
+        ? strcmp(argv[1], "DAO_SD_LOG=1") == 0 : DAO_SD_LOG_DEFAULT;
+    if (sdLog)
+        g_log = fopen("sdmc:/switch/dao-memtest.log", "w");
     Line("memtest: start; env process handle=%08X", (unsigned)envGetOwnProcessHandle());
     {
         void* heap = aligned_alloc(0x1000, 0x1000);

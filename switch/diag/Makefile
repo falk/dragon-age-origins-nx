@@ -58,6 +58,11 @@ CFLAGS	:=	-g -Wall -O2 -ffunction-sections \
 			$(ARCH) $(DEFINES)
 
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__
+ifneq ($(filter Debug Profile,$(BUILD_TYPE))$(filter 1,$(DEBUG) $(PROFILE)),)
+CFLAGS += -DDAO_SD_LOG_DEFAULT=1
+else
+CFLAGS += -DDAO_SD_LOG_DEFAULT=0
+endif
 # The installed libnx package version (libnx has no version macros).
 CFLAGS	+=	-DLIBNX_PACKAGE=\"$(shell ls $(DEVKITPRO)/pacman/var/lib/pacman/local | sed -n "s/^libnx-//p")\"
 
@@ -212,7 +217,9 @@ endif
 
 $(OUTPUT).elf	:	$(OFILES)
 
-$(OFILES_SRC)	: $(HFILES_BIN)
+# This one-file probe can switch logging modes without a clean build.
+.PHONY: force_mode
+$(OFILES_SRC)	: $(HFILES_BIN) force_mode
 
 #---------------------------------------------------------------------------------
 # you need a rule like this for each extension you use as binary data

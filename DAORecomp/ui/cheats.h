@@ -48,6 +48,12 @@ namespace dao::ui
         // reads for its value (RUNSCRIPT_VAR). Any thread.
         void Run(std::string_view name, std::string_view value = {}, Scope scope = Scope::Hero);
 
+        // For testing (DAO_INPUT_LIVE's "SCRIPT <name> [value]"): runs the script as the
+        // player's character at the game's next frame in exploration or combat, without
+        // the menu (the PC console's "runscript"). Asked for elsewhere (a conversation, a
+        // load), it waits until then. Any thread.
+        void RunWithoutMenu(std::string_view name, std::string_view value = {});
+
         // The game's state the menu shows, as of its last frame with the menu open.
         struct State
         {

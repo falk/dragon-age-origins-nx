@@ -18,6 +18,10 @@ namespace dao
     // A folder, not a link or junction to one somewhere else.
     bool IsPlainFolder(const std::filesystem::path& path);
 
+    // Renames `from` over `to` (std::filesystem::rename). The console's file system doesn't rename over an
+    // existing file, so there the old `to` is removed first (not atomic there).
+    void ReplaceFile(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+
     // Writes `data` to <path>.<process>-<thread>.part and renames that over `path`, so
     // `path` is never a partial file (if either fails, the old one stays). False if it
     // fails, and then the .part is removed.

@@ -43,6 +43,8 @@ namespace dao::kernel
         // Waitable interface. Called with the dispatcher lock held.
         virtual bool IsWaitable() const { return false; }
         virtual bool IsSignaled(GuestThread* waiter) const { return false; }
+        // Without the lock: false only if the object is not signalled (a poll may skip the lock then).
+        virtual bool MaybeSignaled() const { return true; }
         virtual void Acquire(GuestThread* waiter) {}     // consume the signal on satisfied wait
         virtual uint32_t WaitStatusAdjust() { return 0; } // e.g. abandoned mutant
 
@@ -55,6 +57,11 @@ namespace dao::kernel
     };
 
     using ObjectRef = std::shared_ptr<KernelObject>;
+
+    inline bool PeekFlag(const bool& flag)
+    {
+        return std::atomic_ref(const_cast<bool&>(flag)).load(std::memory_order_acquire);
+    }
 
     std::unique_lock<std::mutex> LockDispatcher();
     // A thread ending: the mutants it owns are abandoned, as on the console (their
@@ -75,6 +82,7 @@ namespace dao::kernel
 
         bool IsWaitable() const override { return true; }
         bool IsSignaled(GuestThread*) const override { return signaled; }
+        bool MaybeSignaled() const override { return PeekFlag(signaled); }
         void Acquire(GuestThread*) override { if (!manualReset) signaled = false; }
         void SyncGuest() override;
 
@@ -92,6 +100,7 @@ namespace dao::kernel
 
         bool IsWaitable() const override { return true; }
         bool IsSignaled(GuestThread*) const override { return count > 0; }
+        bool MaybeSignaled() const override { return std::atomic_ref(const_cast<int32_t&>(count)).load(std::memory_order_acquire) > 0; }
         void Acquire(GuestThread*) override { count--; }
         void SyncGuest() override;
 
@@ -136,6 +145,7 @@ namespace dao::kernel
 
         bool IsWaitable() const override { return true; }
         bool IsSignaled(GuestThread*) const override { return signaled; }
+        bool MaybeSignaled() const override { return PeekFlag(signaled); }
         void Acquire(GuestThread*) override { if (!manualReset) signaled = false; }
         void SyncGuest() override;
 
@@ -180,6 +190,13 @@ namespace dao::kernel
     uint32_t WaitMultiple(std::span<const ObjectRef> objects, bool waitAll, const int64_t* timeout, bool alertable);
     uint32_t WaitSingle(const ObjectRef& object, const int64_t* timeout, bool alertable);
     uint32_t DelayExecution(const int64_t* timeout, bool alertable);
+    // The waits since the last call, as one line for the log (objects.cpp).
+    std::string TakeWaitStats();
+    // Guest threads that were busy (not waiting) at least 10% of the last `seconds`.
+    std::string TakeThreadWaitStats(double seconds);
+    // Counts `ns` of a host-side wait (a sleep until a deadline) as the current guest
+    // thread's waiting, for the busy figures above.
+    void NoteThreadSleep(uint64_t ns);
     // Sleeps for about `microseconds` (Sleep can't go below a millisecond), for
     // waiting on something without keeping a core busy (on older Windows,
     // without high resolution timers, for a millisecond).

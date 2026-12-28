@@ -1,0 +1,141 @@
+diff --git a/mesa-imported/codegen/nv50_ir.cpp b/mesa-imported/codegen/nv50_ir.cpp
+index a7adec0..afd04b0 100644
+--- a/mesa-imported/codegen/nv50_ir.cpp
++++ b/mesa-imported/codegen/nv50_ir.cpp
+@@ -590,6 +590,11 @@ void Instruction::init()
+    predSrc = -1;
+    flagsDef = -1;
+    flagsSrc = -1;
++
++   // DAO: defined scheduling data (no barrier, nothing to wait on), as the
++   // scheduler gives every instruction before it runs. setDelay reads the wait
++   // mask of the next block's first instruction before that block is visited.
++   sched = 0x7e0;
+ }
+ 
+ Instruction::Instruction()
+diff --git a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
+index 04717c8..39e3533 100644
+--- a/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
++++ b/mesa-imported/codegen/nv50_ir_emit_gm107.cpp
+@@ -4119,7 +4119,12 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
+    if (delay <= GM107_MIN_ISSUE_DELAY && (wr & rd) != 7) {
+       // Barriers take one additional clock cycle to become active on top of
+       // the clock consumed by the instruction producing it.
+-      if (!next) {
++      // DAO: when the next instruction starts another basic block its waits
++      // are not known yet (they are added when that block is visited), so the
++      // barrier gets the extra clock regardless, as Mesa 20.1 does. Without it
++      // the next block could read a register before the barrier was active
++      // (wrong values in 4x8-pixel warps on the console, never in emulators).
++      if (!next || next->bb != insn->bb) {
+          delay = 0x2;
+       } else {
+          int wt = getWtDepBar(next);
+@@ -4128,13 +4133,10 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
+       }
+    }
+ 
+-   if (lastDualIssued || !next || delay > 1 || !targ->canDualIssue(insn, next)) {
+-      delay = CLAMP(delay, GM107_MIN_ISSUE_DELAY, GM107_MAX_ISSUE_DELAY);
+-      lastDualIssued = false;
+-   } else {
+-      delay = 0x0; // dual-issue
+-      lastDualIssued = true;
+-   }
++   // DAO: no dual issue. uam's experimental Maxwell pairing gave flickering
++   // 4x8-pixel blocks on the console in other ports; Mesa itself never pairs.
++   delay = CLAMP(delay, GM107_MIN_ISSUE_DELAY, GM107_MAX_ISSUE_DELAY);
++   lastDualIssued = false;
+ 
+    emitStall(insn, delay);
+    if (lastDualIssued)
+diff --git a/meson.build b/meson.build
+index 1486cbc..1acf5b1 100644
+--- a/meson.build
++++ b/meson.build
+@@ -80,7 +80,14 @@ subdir('mesa-imported')
+ 
+ uam = executable(
+ 	'uam',
+-	uam_files,
++	uam_files + uam_main_files,
+ 	include_directories: uam_incs,
+ 	install: true,
+ )
++
++libuam = static_library(
++	'uam',
++	uam_files,
++	include_directories: uam_incs,
++	install: false,
++)
+diff --git a/source/compiler_iface.cpp b/source/compiler_iface.cpp
+index 7ce5809..74199e9 100644
+--- a/source/compiler_iface.cpp
++++ b/source/compiler_iface.cpp
+@@ -659,6 +659,38 @@ void DekoCompiler::OutputDksh(const char* dkshFile)
+ 	}
+ }
+ 
++bool DekoCompiler::OutputDkshToMemory(void** outData, uint32_t* outSize)
++{
++	DkshHeader hdr = {};
++	hdr.magic        = DKSH_MAGIC;
++	hdr.header_sz    = sizeof(DkshHeader);
++	hdr.control_sz   = Align256(sizeof(DkshHeader) + sizeof(DkshProgramHeader));
++	hdr.code_sz      = Align256((m_stage != pipeline_stage_compute ? 0x80 : 0x00) + m_codeSize) + Align256(m_dataSize);
++	hdr.programs_off = sizeof(DkshHeader);
++	hdr.num_programs = 1;
++
++	const uint32_t total = hdr.control_sz + hdr.code_sz;
++	uint8_t* out = (uint8_t*)calloc(1, total);
++	if (!out)
++		return false;
++	uint32_t pos = 0;
++	memcpy(out + pos, &hdr, sizeof(hdr)); pos += sizeof(hdr);
++	memcpy(out + pos, &m_dkph, sizeof(m_dkph));
++	pos = hdr.control_sz;
++	if (m_stage != pipeline_stage_compute)
++	{
++		pos += s_shaderStartOffset;
++		memcpy(out + pos, &m_nvsh, sizeof(m_nvsh)); pos += sizeof(m_nvsh);
++	}
++	memcpy(out + pos, m_code, m_codeSize); pos += m_codeSize;
++	pos = Align256(pos);
++	if (m_dataSize)
++		memcpy(out + pos, m_data, m_dataSize);
++	*outData = out;
++	*outSize = total;
++	return true;
++}
++
+ void DekoCompiler::OutputRawCode(const char* rawFile)
+ {
+ 	FILE* f = fopen(rawFile, "wb");
+diff --git a/source/compiler_iface.h b/source/compiler_iface.h
+index 63e1042..99ac105 100644
+--- a/source/compiler_iface.h
++++ b/source/compiler_iface.h
+@@ -39,6 +39,7 @@ public:
+ 
+ 	bool CompileGlsl(const char* glsl);
+ 	void OutputDksh(const char* dkshFile);
++	bool OutputDkshToMemory(void** outData, uint32_t* outSize);
+ 	void OutputRawCode(const char* rawFile);
+ 	void OutputTgsi(const char* tgsiFile);
+ };
+diff --git a/source/meson.build b/source/meson.build
+index ea60677..fba79e6 100644
+--- a/source/meson.build
++++ b/source/meson.build
+@@ -2,7 +2,8 @@
+ uam_files += files(
+ 	'compiler_iface.cpp',
+ 	'glsl_frontend.cpp',
+-	'main.cpp',
+ 	'mini-os.c',
+ 	'tgsi_support.cpp',
+ )
++
++uam_main_files = files('main.cpp')
