@@ -47,7 +47,7 @@ The script builds the Switch toolchain image, then runs the entire recompilation
 The finished Release build writes:
 - **`out/dragon-age-origins-nx.nro`** — Switch executable (symbols in `out/dragon-age-origins-nx.elf`); built for Title Update 6 automatically when Disc 2 / `default.xexp` is provided
 - **`out/shaders/dao_shaders.lib`** — compiled game shader library (the 5 D3D9 built-in shaders are embedded in the NRO)
-- **`out/title_update/default.xexp`** & **`out/userdata/content/454108C0/00000002/`** — extracted Title Update 6 and DLC packages (when Disc 2 is provided)
+- **`out/title_update/`** (`default.xexp` + `packages/`) & **`out/userdata/content/454108C0/00000002/`** — extracted Title Update 6 and all 11 DLC packages (when Disc 2 is provided)
 
 Re-running `bash docker/build.sh` reuses Docker layers, cached generated C++ (`out/docker/work/`), `ccache`, `dao_shaders.lib`, and extracted DLC.
 
@@ -65,6 +65,7 @@ sdmc:/switch/dao/
     ... (all remaining files from Disc 1)
   title_update/              # if built with Disc 2 / Title Update 6
     default.xexp
+    packages/
   userdata/                  # if built with Disc 2 DLC
     content/454108C0/00000002/...
 ```
@@ -88,7 +89,7 @@ The default build is **Release** (`-O3`, LTO on, SD logging off, no debugging or
 
 ## Developer notes
 
-- Native devkitPro builds, diagnostic NROs and Ryubing testing: [switch/README.md](switch/README.md)
+- Native devkitPro builds and diagnostic NROs: [switch/README.md](switch/README.md)
 - Switch port architecture and hardware performance log: [docs/switch-status.md](docs/switch-status.md)
 - Upstream desktop Windows/Linux project: [96dot/Dragon-Age-Origins-Recomp](https://github.com/96dot/Dragon-Age-Origins-Recomp)
 
