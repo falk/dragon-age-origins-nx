@@ -18,6 +18,7 @@
 #include "input/input.h"
 #include "kernel/function.h"
 #include "kernel/game_build.h"
+#include "kernel/game_exit.h"
 #include "kernel/memory.h"
 #include "kernel/module.h"
 #include "kernel/thread.h"
@@ -129,17 +130,25 @@ static void TerminateHandler()
     abort();
 }
 
+struct GuestMainState
+{
+    std::atomic<bool> done{ false };
+    uint32_t code = 1;
+};
+
 // The guest's main thread runs on a host thread with a stack as deep as the guest's
 // (daodroid links its executable with a 16 MB main stack for the same reason).
 static void* RunGuestMain(void* out)
 {
+    auto* state = static_cast<GuestMainState*>(out);
     ThreadParams params;
     params.stackSize = g_module.stackSize;
     params.startAddress = g_module.entryPoint;
     params.isMain = true;
     params.name = "Guest main";
     auto mainThread = GuestThread::Create(params);
-    *static_cast<uint32_t*>(out) = mainThread ? mainThread->RunOnCurrentHostThread() : 1;
+    state->code = mainThread ? mainThread->RunOnCurrentHostThread() : 1;
+    state->done.store(true, std::memory_order_release);
     return nullptr;
 }
 
@@ -282,13 +291,26 @@ int main(int argc, char** argv)
         }).detach();
     }
 
-    uint32_t code = 1;
+    GuestMainState guestState;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 16u << 20);
     pthread_t thread;
-    if (pthread_create(&thread, &attr, RunGuestMain, &code) == 0)
+    if (pthread_create(&thread, &attr, RunGuestMain, &guestState) == 0)
+    {
+        // Pump Horizon's applet loop on the main thread so HOME -> Close Software exits
+        // cleanly (flushing any save in progress via ExitGame) instead of hanging.
+        while (!guestState.done.load(std::memory_order_acquire))
+        {
+            if (!appletMainLoop())
+            {
+                LOGI("Horizon exit requested; shutting down cleanly");
+                ExitGame(0);
+            }
+            svcSleepThread(50'000'000);
+        }
         pthread_join(thread, nullptr);
-    LOGI("Main thread returned {:#x}", code);
-    return int(code);
+    }
+    LOGI("Main thread returned {:#x}", guestState.code);
+    return int(guestState.code);
 }
